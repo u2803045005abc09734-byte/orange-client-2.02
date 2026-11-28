@@ -232,6 +232,11 @@ def _retarget_string_constants(data, mapping):
     out[pos:pos] = extra
     return bytes(out)
 
+ORANGE_THEME_COLORS = {
+    b"#405DFF": b"#FF7A00", b"#5187F1": b"#FFA040", b"#1878F1": b"#FF7A00",
+    b"#D5DBFF": b"#FFE3CC", b"#D0D7F3": b"#FFE0C7", b"#2B4BFF": b"#FF7A00",
+}
+
 ORANGE_WORDMARKS = {
     "assets/oneconfig/brand/oneconfig-white.svg": "orangeclient-white.svg",
     "assets/oneconfig/brand/oneconfig.svg": "orangeclient.svg",
@@ -393,17 +398,38 @@ def patch_zip(data, display_name, badge=None, slug=None, top=True):
                 except Exception:
                     pass
             elif (lower.endswith((".lang", ".json", ".txt", ".xml", ".svg", ".toml"))
-                  and "license" not in lower and not lower.endswith(".mixins.json")):
+                  and "license" not in lower and "mixin" not in lower.rsplit("/", 1)[-1]):
                 # Mixin config entries are JVM class identifiers, not UI copy.
                 raw = (raw.replace(b"OneClient", b"OrangeClient")
                        .replace(b"One Client", b"Orange Client")
                        .replace(b"OneConfig", b"OrangeConfig")
                        .replace(b"One Config", b"Orange Config"))
+                if slug == "crashpatch" and "crashpatch" in lower:
+                    raw = (raw.replace(b"If the solution above doesn't help, join", b"")
+                           .replace(b"https://polyfrost.org/discord", b"")
+                           .replace(b"https://inv.wtf/skyclient", b"")
+                           .replace(b"To fix this, join the Discord server and make a support ticket.",
+                                    b"To fix this, check the crash log."))
                 if slug == "oneconfig":
                     raw = (raw.replace(b"Polyfrosted", b"OrangeFrosted").replace(b"PolyGlass", b"OrangeGlass")
                            .replace(b"Polyglass", b"OrangeGlass"))
             if badge is not None and lower.endswith("oneconfig-icon.png"):
                 raw = badge
+            if slug == "crashpatch" and lower == "assets/crashpatch/discord.svg":
+                raw = b'<svg width="1" height="1" viewBox="0 0 1 1" xmlns="http://www.w3.org/2000/svg"></svg>'
+            if slug == "oneconfig" and lower.startswith("assets/oneconfig/images/") and lower.endswith(".svg") and (
+                    "polyfrosted" in lower or "polyglass" in lower or "minecraft" in lower):
+                # Theme previews: blue accent -> Orange accent.
+                for old_c, new_c in ORANGE_THEME_COLORS.items():
+                    raw = raw.replace(old_c, new_c).replace(old_c.lower(), new_c)
+            if slug == "oneconfig" and lower.endswith("oneconfig-icon.png"):
+                png = orange_icon_png("oneconfig")
+                if png is not None:
+                    raw = png
+            if slug == "oneconfig" and lower == "assets/hypixel-mod-api/icon.png":
+                png = orange_icon_png("oneconfig")
+                if png is not None:
+                    raw = png
             if slug == "oneconfig" and lower in ORANGE_WORDMARKS:
                 # The menu header is an SVG wordmark; swap "ONECONFIG" for "ORANGECLIENT".
                 raw = (Path(__file__).resolve().parent / "brand" / ORANGE_WORDMARKS[lower]).read_bytes()
