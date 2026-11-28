@@ -116,6 +116,7 @@ _G = {
 
 _G["default"] = '<circle cx="64" cy="64" r="26"/><circle cx="64" cy="64" r="6" fill="#fff" stroke="none"/>'
 _G["performance"] = _G["polydium"]
+_G["orangegamma"] = '<circle cx="64" cy="64" r="16"/><path d="M64 26v12M64 90v12M26 64h12M90 64h12M37 37l9 9M82 82l9 9M91 37l-9 9M46 82l-9 9"/>'
 
 def orange_icon_svg(slug, tile=True, color="#fff"):
     # tile=False: glyph only. OneConfig tints SVG icons itself, so a filled tile would show up as a blank square.
@@ -500,7 +501,18 @@ def main():
     for slug, (requested, path, display_name) in LIBS.items():
         versions[slug] = add_external(files, out_dir, base_url, slug, requested, path, display_name, None, False)
 
-    # The legacy first-party Orange Client mod (old HUD/GUI) is intentionally NOT part of the bundle.
+    # First-party OrangeClient core (tab list badge, capes, OrangeGamma). The old HUD/GUI mod is not built anymore.
+    core_name = "orange-client.jar"
+    core_patched = patch_zip(jar.read_bytes(), "OrangeClient", None, "orangegamma")
+    (out_dir / core_name).write_bytes(core_patched)
+    files.append({
+        "path": "mods/orange-client.jar",
+        "hashes": {"sha1": hashlib.sha1(core_patched).hexdigest()},
+        "downloads": [f"{base_url}/{core_name}"],
+        "fileSize": len(core_patched),
+        "enabled": True,
+        "hidden": False,
+    })
 
     index = {
         "formatVersion": 1,

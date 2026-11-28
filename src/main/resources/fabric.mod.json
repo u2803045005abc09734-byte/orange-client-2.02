@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
   "id": "orange",
-  "version": "1.1.2",
-  "name": "Orange Client",
-  "description": "Ein eigenständiger Fabric-Client mit Glass-Oberfläche, HUD-Editor, Profilen und visuellem Modrinth Resource-Pack-Browser. Verfeinerte, weich gerundete ClickGUI-Schalter.",
+  "version": "${version}",
+  "name": "OrangeClient",
+  "description": "OrangeClient mod",
   "authors": [
     "Orange Client contributors"
   ],
@@ -22,38 +22,8 @@
     "fabricloader": ">=0.18.4",
     "minecraft": "1.21.11",
     "java": ">=21",
-    "fabric-api": ">=0.141.6"
-  },
-  "suggests": {
-    "modmenu": "*"
-  },
-  "custom": {
-    "modmenu": {
-      "parent": {
-        "id": "orange-client-bundle",
-        "name": "OrangeClient",
-        "description": "All modules included in the OrangeClient bundle."
-      }
-    }
-  },
-  "jars": [
-    {
-      "file": "META-INF/jars/common-image-3.12.0.jar"
-    },
-    {
-      "file": "META-INF/jars/common-io-3.12.0.jar"
-    },
-    {
-      "file": "META-INF/jars/common-lang-3.12.0.jar"
-    },
-    {
-      "file": "META-INF/jars/imageio-core-3.12.0.jar"
-    },
-    {
-      "file": "META-INF/jars/imageio-metadata-3.12.0.jar"
-    },
-    {
-      "file": "META-INF/jars/imageio-webp-3.12.0.jar"
-    }
-  ]
+    "fabric-api": ">=0.141.6",
+    "fabric-language-kotlin": "*",
+    "oneconfigv1": ">=1.8.0"
+  }
 }

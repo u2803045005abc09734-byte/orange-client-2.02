@@ -34,6 +34,9 @@ jobs:
         with:
           gradle-version: '9.2.1'
 
+      - name: Fetch OneConfig API jars (compile only)
+        run: python3 tools/fetch_oneconfig_libs.py
+
       - name: Build Orange Client
         run: gradle --no-daemon --stacktrace clean build
 
