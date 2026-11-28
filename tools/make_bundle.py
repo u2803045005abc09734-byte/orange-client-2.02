@@ -114,16 +114,20 @@ _G = {
  "oneconfig": '<circle cx="64" cy="64" r="12"/><path d="M64 28v14M64 86v14M28 64h14M86 64h14M38 38l10 10M80 80l10 10M90 38L80 48M48 80L38 90"/>',
 }
 
-def orange_icon_svg(slug, tile=True):
+_G["default"] = '<circle cx="64" cy="64" r="26"/><circle cx="64" cy="64" r="6" fill="#fff" stroke="none"/>'
+_G["performance"] = _G["polydium"]
+
+def orange_icon_svg(slug, tile=True, color="#fff"):
     # tile=False: glyph only. OneConfig tints SVG icons itself, so a filled tile would show up as a blank square.
-    g = _G.get(slug, '<circle cx="64" cy="64" r="22"/>')
+    g = _G.get(slug, _G["default"]).replace('"#fff"', '"%s"' % color)
     return ('<svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">'
             + ('<rect x="6" y="6" width="116" height="116" rx="28" fill="#FF7A00"/>' if tile else '') +
-            '<g stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">' + g + '</g></svg>').encode()
+            '<g stroke="' + color + '" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">' + g + '</g></svg>').encode()
 
 def orange_icon_png(slug):
+    # Orange glyph on transparent background (works whether or not the menu tints icons).
     try:
-        r = subprocess.run(["rsvg-convert", "-w", "256", "-h", "256", "-f", "png"], input=orange_icon_svg(slug),
+        r = subprocess.run(["rsvg-convert", "-w", "256", "-h", "256", "-f", "png"], input=orange_icon_svg(slug, False, "#FF7A00"),
                            capture_output=True, check=True)
         return r.stdout
     except Exception as exc:
@@ -132,7 +136,26 @@ def orange_icon_png(slug):
 
 MOD_DESCRIPTION = "OrangeClient mod"
 
-def _replace_utf8_constants(data, mapping):
+def _human_rename(orig, new):
+    """Callback: rename `orig` inside Utf8 constants that are visible UI text (exact name or text with spaces)."""
+    o, n = orig.encode("utf-8"), new.encode("utf-8")
+    pat = re.compile(rb"(?<![A-Za-z0-9_])" + re.escape(o) + rb"(?![A-Za-z0-9_])")
+    def fn(text):
+        if text == o:
+            return n
+        if b" " in text and not re.search(rb"[/;$()<>\[\]:]", text) and pat.search(text):
+            return pat.sub(n, text)
+        return None
+    return fn
+
+ONECONFIG_UI_NAMES = {
+    b"ONECONFIG": b"ORANGECLIENT",
+    b"Polyfrosted Dark": b"OrangeFrosted Dark", b"Polyfrosted Light": b"OrangeFrosted Light",
+    b"PolyGlass Dark": b"OrangeGlass Dark", b"PolyGlass Light": b"OrangeGlass Light",
+    b"Polyfrosted": b"OrangeFrosted", b"PolyGlass": b"OrangeGlass",
+}
+
+def _replace_utf8_constants(data, mapping, fn=None):
     """Rewrite Utf8 entries of a class file's constant pool (exact string match, any length)."""
     if data[:4] != b"\xca\xfe\xba\xbe":
         return data
@@ -145,8 +168,10 @@ def _replace_utf8_constants(data, mapping):
         if tag == 1:
             ln = int.from_bytes(data[pos + 1:pos + 3], "big")
             text = data[pos + 3:pos + 3 + ln]
-            if text in mapping:
-                new = mapping[text]
+            new = mapping.get(text)
+            if new is None and fn is not None:
+                new = fn(text)
+            if new is not None:
                 out += b"\x01" + len(new).to_bytes(2, "big") + new
             else:
                 out += data[pos:pos + 3 + ln]
@@ -160,6 +185,60 @@ def _replace_utf8_constants(data, mapping):
                 i += 1
         i += 1
     return bytes(out) + data[pos:]
+
+def _retarget_string_constants(data, mapping):
+    """Change only String *literals* (CONSTANT_String) whose text matches, by pointing them at a new Utf8 entry.
+    The old Utf8 stays, so enum/field/class names that share it (e.g. PageGroup.ONECONFIG) keep working."""
+    if data[:4] != b"\xca\xfe\xba\xbe":
+        return data
+    count = int.from_bytes(data[8:10], "big")
+    pos = 10
+    utf8_idx = {}
+    string_entries = []  # (offset of the 2-byte index, utf8 index)
+    i = 1
+    while i < count:
+        tag = data[pos]
+        if tag == 1:
+            ln = int.from_bytes(data[pos + 1:pos + 3], "big")
+            text = data[pos + 3:pos + 3 + ln]
+            if text in mapping:
+                utf8_idx[i] = text
+            pos += 3 + ln
+        else:
+            if tag == 8:
+                string_entries.append((pos + 1, int.from_bytes(data[pos + 1:pos + 3], "big")))
+            pos += {3: 5, 4: 5, 5: 9, 6: 9, 7: 3, 8: 3, 9: 5, 10: 5, 11: 5, 12: 5,
+                    15: 4, 16: 3, 17: 5, 18: 5, 19: 3, 20: 3}[tag]
+            if tag in (5, 6):
+                i += 1
+        i += 1
+    out = bytearray(data)
+    new_index = {}
+    extra = bytearray()
+    next_idx = count
+    for off, idx in string_entries:
+        text = utf8_idx.get(idx)
+        if text is None:
+            continue
+        if text not in new_index:
+            new = mapping[text]
+            extra += b"\x01" + len(new).to_bytes(2, "big") + new
+            new_index[text] = next_idx
+            next_idx += 1
+        out[off:off + 2] = new_index[text].to_bytes(2, "big")
+    if not extra:
+        return data
+    out[8:10] = next_idx.to_bytes(2, "big")
+    out[pos:pos] = extra
+    return bytes(out)
+
+ORANGE_WORDMARKS = {
+    "assets/oneconfig/brand/oneconfig-white.svg": "orangeclient-white.svg",
+    "assets/oneconfig/brand/oneconfig.svg": "orangeclient.svg",
+    "assets/oneconfig/brand/oneconfig-light.svg": "orangeclient-light.svg",
+    "assets/oneconfig/brand/oneconfig-mc.svg": "orangeclient.svg",
+    "assets/oneconfig/brand/oneconfig-mc-light.svg": "orangeclient-light.svg",
+}
 
 TABLIST_URL_OLD = b"https://raw.githubusercontent.com/Polyfrost/VanillaHUD/main/tablist_uuids.json"
 TABLIST_URL_NEW = b"https://raw.githubusercontent.com/u2803045005abc09734-byte/orange-client-2.02/main/tablist_uuids.json"
@@ -272,15 +351,19 @@ def patch_zip(data, display_name, badge=None, slug=None, top=True):
                 # Keep the specific OneConfig theme-color patch only.
                 if top and slug and slug != "oneconfig":
                     mapping = {}
-                    # Show the Orange name (same as in Mod Menu) in the Right Shift menu cards.
+                    fn = None
+                    # Show the Orange name (same as in Mod Menu) in the Right Shift menu cards and option texts.
                     if orig_name and orig_name != display_name:
-                        mapping[orig_name.encode("utf-8")] = display_name.encode("utf-8")
+                        fn = _human_rename(orig_name, display_name)
                     if lower.endswith("vanillahud/util/tablistmanager.class"):
                         mapping[TABLIST_URL_OLD] = TABLIST_URL_NEW
-                    if mapping:
-                        raw = _replace_utf8_constants(raw, mapping)
+                    if mapping or fn:
+                        raw = _replace_utf8_constants(raw, mapping, fn)
                     if lower.endswith("vanillahud/hud/vanillahud$companion.class"):
                         raw = _vanillahud_preview_only_in_editor(raw)
+                if slug == "oneconfig" and lower.startswith("org/polyfrost/oneconfig/internal/"):
+                    # Menu header and theme names (OrangeClient / OrangeFrosted / OrangeGlass).
+                    raw = _retarget_string_constants(raw, ONECONFIG_UI_NAMES)
                 if lower.endswith("org/polyfrost/oneconfig/internal/themeconfig.class"):
                     # OneConfig 1.9.5 defaults to #2B4BFF. OrangeClient defaults to #FF7A00.
                     raw = raw.replace(struct.pack(">i", -13939713), struct.pack(">i", -34304))
@@ -293,7 +376,10 @@ def patch_zip(data, display_name, badge=None, slug=None, top=True):
                         meta["description"] = MOD_DESCRIPTION
                     else:
                         meta.pop("description", None)
-                    meta.pop("icon", None)
+                    if top and slug:
+                        meta["icon"] = "orange_icon.png"
+                    else:
+                        meta.pop("icon", None)
                     custom = meta.get("custom")
                     if not isinstance(custom, dict):
                         custom = {}
@@ -313,8 +399,18 @@ def patch_zip(data, display_name, badge=None, slug=None, top=True):
                        .replace(b"One Client", b"Orange Client")
                        .replace(b"OneConfig", b"OrangeConfig")
                        .replace(b"One Config", b"Orange Config"))
+                if slug == "oneconfig":
+                    raw = (raw.replace(b"Polyfrosted", b"OrangeFrosted").replace(b"PolyGlass", b"OrangeGlass")
+                           .replace(b"Polyglass", b"OrangeGlass"))
             if badge is not None and lower.endswith("oneconfig-icon.png"):
                 raw = badge
+            if slug == "oneconfig" and lower in ORANGE_WORDMARKS:
+                # The menu header is an SVG wordmark; swap "ONECONFIG" for "ORANGECLIENT".
+                raw = (Path(__file__).resolve().parent / "brand" / ORANGE_WORDMARKS[lower]).read_bytes()
+            if slug == "oneconfig" and lower in ("assets/oneconfig/brand/oneconfig-icon.svg",):
+                raw = orange_icon_svg("oneconfig", False)
+            if slug == "oneconfig" and lower == "assets/oneconfig/ico/default_mod.svg":
+                raw = orange_icon_svg("default", False)
             if top and slug and slug != "oneconfig":
                 parts = lower.split("/")
                 base = parts[-1]
@@ -331,6 +427,10 @@ def patch_zip(data, display_name, badge=None, slug=None, top=True):
                         raw = png
 
             out.writestr(info, raw)
+        if top and slug:
+            png = orange_icon_png(slug)
+            if png is not None:
+                out.writestr("orange_icon.png", png)
     return out_io.getvalue()
 
 def read_property(name):
