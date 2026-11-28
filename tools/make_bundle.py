@@ -165,10 +165,10 @@ TABLIST_URL_OLD = b"https://raw.githubusercontent.com/Polyfrost/VanillaHUD/main/
 TABLIST_URL_NEW = b"https://raw.githubusercontent.com/u2803045005abc09734-byte/orange-client-2.02/main/tablist_uuids.json"
 
 def _vanillahud_preview_only_in_editor(data):
-    """VanillaHud.previewing(): drop the `|| HudManager.isConfigUiOpen` part, so the HUD preview
+    """VanillaHud.previewing(): drop the `|| HudManager.isConfigUiOpen` part (getstatic -> iconst_0, keeps the stack map frames valid), so the HUD preview
     is drawn only in the Edit HUD editor and not behind the normal Right Shift menu."""
     pat = re.compile(rb"(\x9a\x00\x09)(\xb2..\x99\x00\x0d)(\xb2..\x9a\x00\x07\x04\xa7\x00\x04\x03\xac)", re.S)
-    new, n = pat.subn(lambda m: m.group(1) + b"\xa7\x00\x10\x00\x00\x00" + m.group(3), data)
+    new, n = pat.subn(lambda m: m.group(1) + b"\x03\x99\x00\x0f\x00\x00" + m.group(3), data)
     if n != 1:
         raise SystemExit(f"VanillaHud.previewing() patch pattern matched {n} times")
     return new
