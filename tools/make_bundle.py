@@ -7,6 +7,7 @@ license files and author attributions are intentionally left intact.
 """
 import hashlib
 import io
+import re
 import json
 import struct
 import sys
@@ -113,10 +114,11 @@ _G = {
  "oneconfig": '<circle cx="64" cy="64" r="12"/><path d="M64 28v14M64 86v14M28 64h14M86 64h14M38 38l10 10M80 80l10 10M90 38L80 48M48 80L38 90"/>',
 }
 
-def orange_icon_svg(slug):
+def orange_icon_svg(slug, tile=True):
+    # tile=False: glyph only. OneConfig tints SVG icons itself, so a filled tile would show up as a blank square.
     g = _G.get(slug, '<circle cx="64" cy="64" r="22"/>')
     return ('<svg width="128" height="128" viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">'
-            '<rect x="6" y="6" width="116" height="116" rx="28" fill="#FF7A00"/>'
+            + ('<rect x="6" y="6" width="116" height="116" rx="28" fill="#FF7A00"/>' if tile else '') +
             '<g stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round">' + g + '</g></svg>').encode()
 
 def orange_icon_png(slug):
@@ -129,6 +131,47 @@ def orange_icon_png(slug):
         return None
 
 MOD_DESCRIPTION = "OrangeClient mod"
+
+def _replace_utf8_constants(data, mapping):
+    """Rewrite Utf8 entries of a class file's constant pool (exact string match, any length)."""
+    if data[:4] != b"\xca\xfe\xba\xbe":
+        return data
+    count = int.from_bytes(data[8:10], "big")
+    pos = 10
+    out = bytearray(data[:10])
+    i = 1
+    while i < count:
+        tag = data[pos]
+        if tag == 1:
+            ln = int.from_bytes(data[pos + 1:pos + 3], "big")
+            text = data[pos + 3:pos + 3 + ln]
+            if text in mapping:
+                new = mapping[text]
+                out += b"\x01" + len(new).to_bytes(2, "big") + new
+            else:
+                out += data[pos:pos + 3 + ln]
+            pos += 3 + ln
+        else:
+            size = {3: 5, 4: 5, 5: 9, 6: 9, 7: 3, 8: 3, 9: 5, 10: 5, 11: 5, 12: 5,
+                    15: 4, 16: 3, 17: 5, 18: 5, 19: 3, 20: 3}[tag]
+            out += data[pos:pos + size]
+            pos += size
+            if tag in (5, 6):
+                i += 1
+        i += 1
+    return bytes(out) + data[pos:]
+
+TABLIST_URL_OLD = b"https://raw.githubusercontent.com/Polyfrost/VanillaHUD/main/tablist_uuids.json"
+TABLIST_URL_NEW = b"https://raw.githubusercontent.com/u2803045005abc09734-byte/orange-client-2.02/main/tablist_uuids.json"
+
+def _vanillahud_preview_only_in_editor(data):
+    """VanillaHud.previewing(): drop the `|| HudManager.isConfigUiOpen` part, so the HUD preview
+    is drawn only in the Edit HUD editor and not behind the normal Right Shift menu."""
+    pat = re.compile(rb"(\x9a\x00\x09)(\xb2..\x99\x00\x0d)(\xb2..\x9a\x00\x07\x04\xa7\x00\x04\x03\xac)", re.S)
+    new, n = pat.subn(lambda m: m.group(1) + b"\xa7\x00\x10\x00\x00\x00" + m.group(3), data)
+    if n != 1:
+        raise SystemExit(f"VanillaHud.previewing() patch pattern matched {n} times")
+    return new
 
 def get_json(url):
     print(f"GET JSON: {url}")
@@ -205,6 +248,12 @@ def modrinth_file(slug, requested):
 
 def patch_zip(data, display_name, badge=None, slug=None, top=True):
     source = zipfile.ZipFile(io.BytesIO(data))
+    orig_name = None
+    if top and slug and slug != "oneconfig":
+        try:
+            orig_name = json.loads(source.read("fabric.mod.json").decode("utf-8")).get("name")
+        except Exception:
+            orig_name = None
     out_io = io.BytesIO()
     with zipfile.ZipFile(out_io, "w", zipfile.ZIP_DEFLATED) as out:
         for info in source.infolist():
@@ -221,6 +270,17 @@ def patch_zip(data, display_name, badge=None, slug=None, top=True):
                 # Never rewrite JVM constant-pool class names: this can make
                 # Mixin JSON point to a class name that does not exist in the JAR.
                 # Keep the specific OneConfig theme-color patch only.
+                if top and slug and slug != "oneconfig":
+                    mapping = {}
+                    # Show the Orange name (same as in Mod Menu) in the Right Shift menu cards.
+                    if orig_name and orig_name != display_name:
+                        mapping[orig_name.encode("utf-8")] = display_name.encode("utf-8")
+                    if lower.endswith("vanillahud/util/tablistmanager.class"):
+                        mapping[TABLIST_URL_OLD] = TABLIST_URL_NEW
+                    if mapping:
+                        raw = _replace_utf8_constants(raw, mapping)
+                    if lower.endswith("vanillahud/hud/vanillahud$companion.class"):
+                        raw = _vanillahud_preview_only_in_editor(raw)
                 if lower.endswith("org/polyfrost/oneconfig/internal/themeconfig.class"):
                     # OneConfig 1.9.5 defaults to #2B4BFF. OrangeClient defaults to #FF7A00.
                     raw = raw.replace(struct.pack(">i", -13939713), struct.pack(">i", -34304))
@@ -264,7 +324,7 @@ def patch_zip(data, display_name, badge=None, slug=None, top=True):
                         if stem.endswith(suf):
                             stem = stem[: -len(suf)]
                     if stem == "icon" or stem == parts[1] or (len(stem) >= 4 and parts[1].startswith(stem)):
-                        raw = orange_icon_svg(slug)
+                        raw = orange_icon_svg(slug, False)
                 elif base == "icon.png" and len(parts) in (1, 3):
                     png = orange_icon_png(slug)
                     if png is not None:
