@@ -2,10 +2,10 @@
   "providers": [
     {
       "type": "bitmap",
-      "file": "orange:orange_badge.png",
+      "file": "orange:font/orange_badge_font.png",
       "ascent": 8,
-      "height": 8,
-      "chars": ["\uE000"]
+      "height": 9,
+      "chars": [""]
     }
   ]
 }

@@ -48,7 +48,7 @@ public abstract class EntityRendererLabelMixin {
             if (OrangeShieldStatusConfig.isDisabled(entity.method_5628())) {
                 result.method_10852(OrangeText.colored("■ ", 0xFF5555));
                 decorated = true;
-            } else if (player.method_6039()) {
+            } else if (de.orange.client.OrangeItems.isBlocking(player)) {
                 result.method_10852(OrangeText.colored("■ ", 0x55FF55));
                 decorated = true;
             }

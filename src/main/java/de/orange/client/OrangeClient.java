@@ -28,6 +28,7 @@ public final class OrangeClient implements ClientModInitializer {
         OrangeShieldStatusConfig.INSTANCE.preload();
         OrangeCobwebConfig.INSTANCE.preload();
         OrangeKeystrokesConfig.INSTANCE.preload();
+        OrangeInventoryLogoConfig.INSTANCE.preload();
 
         try {
             fpsHud = new OrangeFpsHud();
@@ -36,6 +37,24 @@ public final class OrangeClient implements ClientModInitializer {
             HudManager.register(pingHud);
         } catch (Throwable error) {
             System.err.println("[OrangeClient] Could not register FPS/Ping HUD: " + error);
+        }
+
+        try {
+            net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.AFTER_INIT.register((client, screen, w, h) -> {
+                if (!(screen instanceof net.minecraft.class_465)) return;
+                net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.afterRender(screen)
+                    .register((scr, ctx, mouseX, mouseY, delta) -> {
+                        if (!OrangeInventoryLogoConfig.enabled) return;
+                        int size = (int) OrangeInventoryLogoConfig.size;
+                        int alpha = Math.round(255 * OrangeInventoryLogoConfig.opacity / 100.0f);
+                        ctx.method_25293(net.minecraft.class_10799.field_56883,
+                            class_2960.method_60655("orange", "orange_badge.png"),
+                            scr.field_22789 - size - 8, scr.field_22790 - size - 8,
+                            0.0f, 0.0f, size, size, 1024, 1024, 1024, 1024, (alpha << 24) | 0xFFFFFF);
+                    });
+            });
+        } catch (Throwable error) {
+            System.err.println("[OrangeClient] Could not register inventory logo: " + error);
         }
 
         HudElementRegistry.addLast(class_2960.method_60655("orange", "keystrokes"), KeystrokesRenderer::render);

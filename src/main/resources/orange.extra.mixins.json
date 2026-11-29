@@ -5,6 +5,8 @@
   "client": [
     "InGameOverlayRendererMixin",
     "HeldItemRendererMixin",
+    "ItemStackStateMixin",
+    "GroundItemMixin",
     "LivingEntityStatusMixin",
     "EntityRendererLabelMixin",
     "WindowTitleMixin"

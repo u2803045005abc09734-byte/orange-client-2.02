@@ -20,7 +20,12 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 public abstract class PlayerListHudMixin {
     @Inject(method = "method_1918", at = @At("RETURN"), cancellable = true)
     private void orange$clientBadge(class_640 entry, CallbackInfoReturnable<class_2561> cir) {
-        if (entry == null || !CapeService.isOrangeClient(entry.method_2966().id())) {
+        if (entry == null) {
+            return;
+        }
+        net.minecraft.class_746 me = net.minecraft.class_310.method_1551().field_1724;
+        boolean self = me != null && me.method_5667().equals(entry.method_2966().id());
+        if (!self && !CapeService.isOrangeClient(entry.method_2966().id())) {
             return;
         }
 
