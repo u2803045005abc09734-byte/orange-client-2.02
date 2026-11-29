@@ -11,6 +11,9 @@ public class OrangeKeystrokesConfig extends Config {
     @Switch(title = "Enable Keystrokes")
     public static boolean enabled = true;
 
+    @Switch(title = "Use Right Shift GUI color when pressed")
+    public static boolean useAccent = true;
+
     @Color(title = "Pressed key color", alpha = true)
     public static PolyColor pressedColor = new PolyColor(0xE6FF7A00, false, 1.0f);
 
@@ -45,6 +48,19 @@ public class OrangeKeystrokesConfig extends Config {
 
     public OrangeKeystrokesConfig() {
         super("orangekeystrokes2.json", "/assets/orange/orangekeystrokes_dark.svg", "Keystrokes", Config.Category.HUD);
+    }
+
+    /** Color of a pressed key: the OneConfig GUI accent color, or the custom one. */
+    public static int pressedArgb() {
+        if (useAccent) {
+            try {
+                PolyColor accent = org.polyfrost.oneconfig.internal.ThemeConfig.accentColor;
+                if (accent != null) return (0xE6 << 24) | (accent.getRawArgb() & 0xFFFFFF);
+            } catch (Throwable ignored) {
+                // fall through to the custom color
+            }
+        }
+        return argb(pressedColor, 0xE6FF7A00);
     }
 
     public static int argb(PolyColor c, int fallback) {

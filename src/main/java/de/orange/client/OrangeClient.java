@@ -25,6 +25,7 @@ public final class OrangeClient implements ClientModInitializer {
     public void onInitializeClient() {
         OrangeGammaConfig.INSTANCE.preload();
         OrangeItemModelConfig.INSTANCE.preload();
+        OrangeItemSizeConfig.INSTANCE.preload();
         OrangeShieldStatusConfig.INSTANCE.preload();
         OrangeCobwebConfig.INSTANCE.preload();
         OrangeKeystrokesConfig.INSTANCE.preload();

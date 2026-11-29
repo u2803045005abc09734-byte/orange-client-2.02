@@ -38,7 +38,7 @@ public final class OrangeItems {
     public static void groundBegin(net.minecraft.class_4587 matrices, Object state) {
         float scale = 1.0f;
         if (APPLIED.isEmpty()) {
-            scale = OrangeItemModelConfig.groundScale(GROUND_IDS.get(state));
+            scale = OrangeItemSizeConfig.groundScale(GROUND_IDS.get(state));
             if (scale != 1.0f) matrices.method_22905(scale, scale, scale);
         }
         APPLIED.push(scale);

@@ -1,6 +1,7 @@
 package de.orange.client.mixin;
 
 import de.orange.client.OrangeItemModelConfig;
+import de.orange.client.OrangeItemSizeConfig;
 import de.orange.client.OrangeItems;
 import net.minecraft.class_11659;
 import net.minecraft.class_1268;
@@ -28,7 +29,7 @@ public abstract class HeldItemRendererMixin {
 
     private static float orange$scale(class_1799 stack) {
         if (stack == null || stack.method_7960()) return 1.0f;
-        return OrangeItemModelConfig.handScale(OrangeItems.id(stack));
+        return OrangeItemSizeConfig.handScale(OrangeItems.id(stack));
     }
 
     @Inject(method = "method_3228", at = @At("HEAD"))

@@ -53,7 +53,7 @@ public final class KeystrokesRenderer {
     private static void key(class_332 ctx, class_327 font, int x, int y, int w, int h, String label,
                             class_304 binding, int radius) {
         boolean down = binding.method_1434();
-        int bg = down ? OrangeKeystrokesConfig.argb(OrangeKeystrokesConfig.pressedColor, 0xE6FF7A00)
+        int bg = down ? OrangeKeystrokesConfig.pressedArgb()
             : OrangeKeystrokesConfig.argb(OrangeKeystrokesConfig.keyColor, 0x8C101216);
         int border = OrangeKeystrokesConfig.argb(OrangeKeystrokesConfig.borderColor, 0x40FFFFFF);
         int text = OrangeKeystrokesConfig.argb(OrangeKeystrokesConfig.textColor, 0xFFFFFFFF) | 0xFF000000;
