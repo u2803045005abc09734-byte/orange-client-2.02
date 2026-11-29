@@ -1,0 +1,14 @@
+{
+  "required": false,
+  "package": "de.orange.client.mixin",
+  "compatibilityLevel": "JAVA_21",
+  "client": [
+    "InGameOverlayRendererMixin",
+    "HeldItemRendererMixin",
+    "LivingEntityStatusMixin",
+    "EntityRendererLabelMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

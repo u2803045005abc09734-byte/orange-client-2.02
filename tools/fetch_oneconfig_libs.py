@@ -13,3 +13,15 @@ with zipfile.ZipFile(io.BytesIO(raw)) as z:
         if name.startswith("META-INF/jars/") and name.endswith(".jar"):
             (out / Path(name).name).write_bytes(z.read(name))
 print("OneConfig", version, "->", sorted(p.name for p in out.glob("*.jar"))[:6], "...")
+
+# PolyCompose carries the Compose runtime that OneConfig's Hud classes reference in their signatures.
+try:
+    raw, version = make_bundle.modrinth_file("polycompose", None)
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        (out / "polycompose-main.jar").write_bytes(raw)
+        for name in z.namelist():
+            if name.startswith("META-INF/jars/") and name.endswith(".jar"):
+                (out / ("pc-" + Path(name).name)).write_bytes(z.read(name))
+    print("PolyCompose", version)
+except Exception as exc:
+    print("PolyCompose not fetched:", exc)

@@ -16,7 +16,8 @@
     ]
   },
   "mixins": [
-    "orange.mixins.json"
+    "orange.mixins.json",
+    "orange.extra.mixins.json"
   ],
   "depends": {
     "fabricloader": ">=0.18.4",
