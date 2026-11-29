@@ -219,7 +219,8 @@ public final class CapeService {
                 client.execute(() -> {
                     try {
                         class_1011 image = class_1011.method_49277(png);
-                        if (image.method_4307() != 64 || image.method_4323() != 32) {
+                        int cw = image.method_4307();
+                        if (cw < 64 || cw > 1024 || cw % 64 != 0 || image.method_4323() != cw / 2) {
                             image.close();
                             return;
                         }

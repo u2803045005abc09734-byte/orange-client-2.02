@@ -6,7 +6,8 @@
     "InGameOverlayRendererMixin",
     "HeldItemRendererMixin",
     "LivingEntityStatusMixin",
-    "EntityRendererLabelMixin"
+    "EntityRendererLabelMixin",
+    "WindowTitleMixin"
   ],
   "injectors": {
     "defaultRequire": 1
