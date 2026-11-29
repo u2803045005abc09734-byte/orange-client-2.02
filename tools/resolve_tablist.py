@@ -2,7 +2,7 @@
 """Writes tablist_uuids.json (names shown in the VanillaHUD tab list preview) with real Mojang UUIDs."""
 import json, sys, urllib.request
 
-NAMES = ["CleanOrange", "Kiwi_og7", "Yinx_154"]
+NAMES = ["CleanOrange", "Kiwi_og7", "yi1x"]
 
 def fetch(url):
     req = urllib.request.Request(url, headers={"User-Agent": "orange-client-bundle"})
@@ -29,7 +29,7 @@ entries = []
 for n in NAMES:
     r = lookup(n)
     if r:
-        entries.append({"name": r[1], "id": r[0]})
+        entries.append({"name": "Yi1x" if n == "yi1x" else r[1], "id": r[0]})
 if len(entries) < 2:
     print("Could not resolve enough names; leaving tablist_uuids.json untouched", file=sys.stderr)
     sys.exit(0)
