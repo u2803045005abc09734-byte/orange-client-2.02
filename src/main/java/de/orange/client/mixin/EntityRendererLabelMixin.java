@@ -21,6 +21,7 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * marker (green = blocking, red = shield disabled).
  */
 @Mixin(class_897.class)
+@SuppressWarnings({"rawtypes", "unchecked"})
 public abstract class EntityRendererLabelMixin {
     @Inject(method = "method_62354", at = @At("RETURN"))
     private void orange$label(class_1297 entity, class_10017 state, float tickDelta, CallbackInfo ci) {
@@ -31,7 +32,7 @@ public abstract class EntityRendererLabelMixin {
         if (self && state.field_53337 == null) {
             // Vanilla hides your own name tag; show it when you look at yourself (F5).
             if (mc.field_1690.method_31044().method_31034() || mc.field_1690.field_1842) return;
-            state.field_53337 = ((class_897<?, ?>) (Object) this).method_62426(entity);
+            state.field_53337 = ((class_897) (Object) this).method_62426(entity);
             state.field_53338 = new class_243(0.0, entity.method_17682() + 0.5, 0.0);
         }
         if (state.field_53337 == null) return;
