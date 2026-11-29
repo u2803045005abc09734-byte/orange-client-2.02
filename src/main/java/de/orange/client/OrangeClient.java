@@ -13,5 +13,7 @@ public final class OrangeClient implements ClientModInitializer {
     public void onInitializeClient() {
         OrangeGammaConfig.INSTANCE.preload();
         ClientTickEvents.END_CLIENT_TICK.register(CapeService::tickPresence);
+        ClientTickEvents.END_CLIENT_TICK.register(client ->
+            OrangeGammaConfig.tickToggleKey(client.field_1755 != null));
     }
 }

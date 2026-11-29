@@ -26,10 +26,13 @@ public abstract class PlayerListHudMixin {
 
         class_11719.class_11721 badgeFont =
             new class_11719.class_11721(class_2960.method_60655((String)"orange", (String)"orange_badge"));
+        // The badge font must only style the glyph itself; siblings inherit the parent's style.
         class_5250 badge = class_2561.method_43470((String)"\uE000")
             .method_27694(style -> style.method_27704(badgeFont));
-        badge.method_10852(class_2561.method_43470((String)" "));
-        badge.method_10852(cir.getReturnValue());
-        cir.setReturnValue(badge);
+        class_5250 result = class_2561.method_43473();
+        result.method_10852(badge);
+        result.method_10852(class_2561.method_43470((String)" "));
+        result.method_10852(cir.getReturnValue());
+        cir.setReturnValue(result);
     }
 }

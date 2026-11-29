@@ -21,6 +21,7 @@ dependencies {
     modImplementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
     // OneConfig is only needed to compile the OrangeGamma config; CI extracts it to libs/oneconfig
     compileOnly fileTree(dir: 'libs/oneconfig', include: ['*.jar'])
+    compileOnly 'org.jetbrains.kotlin:kotlin-stdlib:2.0.21'
 }
 
 java {

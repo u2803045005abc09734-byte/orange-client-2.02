@@ -154,7 +154,26 @@ ONECONFIG_UI_NAMES = {
     b"Polyfrosted Dark": b"OrangeFrosted Dark", b"Polyfrosted Light": b"OrangeFrosted Light",
     b"PolyGlass Dark": b"OrangeGlass Dark", b"PolyGlass Light": b"OrangeGlass Light",
     b"Polyfrosted": b"OrangeFrosted", b"PolyGlass": b"OrangeGlass",
+    b"OneConfig Sounds": b"OrangeConfig Sounds",
 }
+
+# Chatting's chat-window preview shows made-up chat lines from Polyfrost staff.
+CHAT_PREVIEW_NAMES = {b"Wyvest": b"CleanOrange", b"Steve": b"Kiwi_og7", b"Alex": b"Yinx_154"}
+
+def _chat_preview_fn(text):
+    new = CHAT_PREVIEW_NAMES.get(text)
+    if new is not None:
+        return new
+    changed = text
+    for old, repl in CHAT_PREVIEW_NAMES.items():
+        for l, r in ((b"<", b">"), (b"\xc2\xa7b<", b">")):
+            changed = changed.replace(l + old + r, l + repl + r)
+    return changed if changed != text else None
+
+def _drop_pack_description(text):
+    if text.startswith(b'{"pack"') and b'"description"' in text:
+        return re.sub(rb'"description"\s*:\s*"[^"]*"', b'"description":""', text)
+    return None
 
 def _replace_utf8_constants(data, mapping, fn=None):
     """Rewrite Utf8 entries of a class file's constant pool (exact string match, any length)."""
@@ -361,6 +380,9 @@ def patch_zip(data, display_name, badge=None, slug=None, top=True):
                     # Show the Orange name (same as in Mod Menu) in the Right Shift menu cards and option texts.
                     if orig_name and orig_name != display_name:
                         fn = _human_rename(orig_name, display_name)
+                    if slug == "chatting":
+                        base_fn = fn
+                        fn = (lambda t, _b=base_fn: _chat_preview_fn(t) or (_b(t) if _b else None))
                     if lower.endswith("vanillahud/util/tablistmanager.class"):
                         mapping[TABLIST_URL_OLD] = TABLIST_URL_NEW
                     if mapping or fn:
@@ -370,6 +392,8 @@ def patch_zip(data, display_name, badge=None, slug=None, top=True):
                 if slug == "oneconfig" and lower.startswith("org/polyfrost/oneconfig/internal/"):
                     # Menu header and theme names (OrangeClient / OrangeFrosted / OrangeGlass).
                     raw = _retarget_string_constants(raw, ONECONFIG_UI_NAMES)
+                    if lower.endswith("/ui/sound/externalsounds.class"):
+                        raw = _replace_utf8_constants(raw, {}, _drop_pack_description)
                 if lower.endswith("org/polyfrost/oneconfig/internal/themeconfig.class"):
                     # OneConfig 1.9.5 defaults to #2B4BFF. OrangeClient defaults to #FF7A00.
                     raw = raw.replace(struct.pack(">i", -13939713), struct.pack(">i", -34304))
@@ -377,6 +401,8 @@ def patch_zip(data, display_name, badge=None, slug=None, top=True):
                 try:
                     meta = json.loads(raw.decode("utf-8"))
                     meta["name"] = display_name
+                    meta["authors"] = ["OrangeCommunity"]
+                    meta.pop("contributors", None)
                     # Keep Mod Menu entries clean: no description text or icon/PFP.
                     if top and slug:
                         meta["description"] = MOD_DESCRIPTION
@@ -398,6 +424,14 @@ def patch_zip(data, display_name, badge=None, slug=None, top=True):
                     raw = (json.dumps(meta, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
                 except Exception:
                     pass
+            elif lower.endswith("pack.mcmeta"):
+                try:
+                    pack = json.loads(raw.decode("utf-8"))
+                    if isinstance(pack.get("pack"), dict):
+                        pack["pack"]["description"] = ""
+                    raw = (json.dumps(pack, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+                except Exception:
+                    pass
             elif (lower.endswith((".lang", ".json", ".txt", ".xml", ".svg", ".toml"))
                   and "license" not in lower and "mixin" not in lower.rsplit("/", 1)[-1]):
                 # Mixin config entries are JVM class identifiers, not UI copy.
@@ -411,6 +445,9 @@ def patch_zip(data, display_name, badge=None, slug=None, top=True):
                            .replace(b"https://inv.wtf/skyclient", b"")
                            .replace(b"To fix this, join the Discord server and make a support ticket.",
                                     b"To fix this, check the crash log."))
+                if slug == "chatting" and top:
+                    for old_name, new_name in CHAT_PREVIEW_NAMES.items():
+                        raw = raw.replace(b"<" + old_name + b">", b"<" + new_name + b">")
                 if slug == "oneconfig":
                     raw = (raw.replace(b"Polyfrosted", b"OrangeFrosted").replace(b"PolyGlass", b"OrangeGlass")
                            .replace(b"Polyglass", b"OrangeGlass"))
