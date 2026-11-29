@@ -32,7 +32,7 @@ public abstract class EntityRendererLabelMixin {
         if (self && state.field_53337 == null) {
             // Vanilla hides your own name tag; show it when you look at yourself (F5).
             if (mc.field_1690.method_31044().method_31034() || mc.field_1690.field_1842) return;
-            state.field_53337 = ((class_897) (Object) this).method_62426(entity);
+            state.field_53337 = entity.method_5476();
             state.field_53338 = new class_243(0.0, entity.method_17682() + 0.5, 0.0);
         }
         if (state.field_53337 == null) return;
