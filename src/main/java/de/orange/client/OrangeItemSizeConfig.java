@@ -1,6 +1,7 @@
 package de.orange.client;
 
 import org.polyfrost.oneconfig.api.config.v1.Config;
+import org.polyfrost.oneconfig.api.config.v1.annotations.Button;
 import org.polyfrost.oneconfig.api.config.v1.annotations.Slider;
 import org.polyfrost.oneconfig.api.config.v1.annotations.Switch;
 import org.polyfrost.oneconfig.api.config.v1.annotations.Text;
@@ -10,13 +11,17 @@ public class OrangeItemSizeConfig extends Config {
     @Switch(title = "Enable ItemSize")
     public static boolean enabled = true;
 
+    @Button(title = "Per-item sizes", text = "Open item list")
+    public static Runnable openScreen = () -> net.minecraft.class_310.method_1551()
+        .execute(() -> net.minecraft.class_310.method_1551().method_1507(new de.orange.client.gui.ItemSizeScreen()));
+
     @Slider(title = "Item size in hand (%)", min = 20.0f, max = 250.0f, step = 1.0f)
     public static float handSize = 100.0f;
 
     @Slider(title = "Item size on the ground (%)", min = 20.0f, max = 400.0f, step = 1.0f)
     public static float groundSize = 100.0f;
 
-    @Text(title = "Per-item sizes", multiline = true,
+    @Text(title = "Per-item sizes (advanced text)", multiline = true,
         placeholder = "minecraft:diamond_sword=hand:80,ground:150  (one item per line)")
     public static String itemSizes = "";
 
@@ -55,6 +60,46 @@ public class OrangeItemSizeConfig extends Config {
         float value = hand ? handSize : groundSize;
         if (custom != null && !Float.isNaN(custom[hand ? 0 : 1])) value = custom[hand ? 0 : 1];
         return Math.max(5.0f, Math.min(500.0f, value)) / 100.0f;
+    }
+
+    /** Stored sizes of one item as {hand, ground} multipliers; 1.0 when not customized. */
+    public static float[] sizesOf(String id) {
+        parse();
+        float[] custom = PARSED.get(id);
+        if (custom == null) return new float[] {1.0f, 1.0f};
+        return new float[] {
+            Float.isNaN(custom[0]) ? 1.0f : custom[0] / 100.0f,
+            Float.isNaN(custom[1]) ? 1.0f : custom[1] / 100.0f
+        };
+    }
+
+    public static boolean isCustom(String id) {
+        parse();
+        return PARSED.containsKey(id);
+    }
+
+    /** Stores multipliers for one item (1.0 / 1.0 removes the entry) and rewrites the text field. */
+    public static void setSizes(String id, float hand, float ground) {
+        parse();
+        if (Math.abs(hand - 1.0f) < 0.005f && Math.abs(ground - 1.0f) < 0.005f) {
+            PARSED.remove(id);
+        } else {
+            PARSED.put(id, new float[] {hand * 100.0f, ground * 100.0f});
+        }
+        StringBuilder out = new StringBuilder();
+        for (java.util.Map.Entry<String, float[]> entry : new java.util.TreeMap<>(PARSED).entrySet()) {
+            if (out.length() > 0) out.append('\n');
+            out.append(entry.getKey()).append("=hand:").append(Math.round(entry.getValue()[0]))
+                .append(",ground:").append(Math.round(entry.getValue()[1]));
+        }
+        itemSizes = out.toString();
+        parsedFrom = itemSizes;
+    }
+
+    public static void clearAll() {
+        PARSED.clear();
+        itemSizes = "";
+        parsedFrom = "";
     }
 
     public static float handScale(String id) {

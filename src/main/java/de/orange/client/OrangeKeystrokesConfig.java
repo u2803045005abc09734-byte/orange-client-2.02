@@ -26,17 +26,8 @@ public class OrangeKeystrokesConfig extends Config {
     @Color(title = "Text color", alpha = false)
     public static PolyColor textColor = new PolyColor(0xFFFFFFFF, false, 1.0f);
 
-    @Slider(title = "Position X (%)", min = 0.0f, max = 100.0f, step = 1.0f)
-    public static float x = 2.0f;
-
-    @Slider(title = "Position Y (%)", min = 0.0f, max = 100.0f, step = 1.0f)
-    public static float y = 40.0f;
-
-    @Slider(title = "Key size", min = 14.0f, max = 40.0f, step = 1.0f)
-    public static float size = 24.0f;
-
-    @Slider(title = "Roundness", min = 0.0f, max = 10.0f, step = 1.0f)
-    public static float radius = 5.0f;
+    @Slider(title = "Roundness", min = 0.0f, max = 14.0f, step = 1.0f)
+    public static float radius = 8.0f;
 
     @Switch(title = "Show mouse buttons")
     public static boolean mouse = true;

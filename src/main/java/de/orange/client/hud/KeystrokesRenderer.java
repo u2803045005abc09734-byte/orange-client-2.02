@@ -19,19 +19,19 @@ public final class KeystrokesRenderer {
         }
     }
 
-    public static void render(class_332 ctx, Object tickCounter) {
-        if (!OrangeKeystrokesConfig.enabled) return;
+    public static void render(class_332 ctx, de.orange.client.hud.OrangeKeystrokesHud hud) {
+        if (!OrangeKeystrokesConfig.enabled || hud == null) return;
         class_310 mc = class_310.method_1551();
         if (mc.field_1724 == null || mc.field_1755 != null || mc.field_1690.field_1842) return;
 
-        int size = (int) OrangeKeystrokesConfig.size;
-        int gap = Math.max(2, size / 8);
-        int sw = mc.method_22683().method_4486();
-        int sh = mc.method_22683().method_4502();
+        float boxW = hud.getScaledWidth();
+        if (!(boxW > 20.0f)) return;
+        int x0 = Math.round(hud.getX());
+        int y0 = Math.round(hud.getY());
+        int gap = Math.max(2, Math.round(boxW / 28.0f));
+        int size = Math.max(10, Math.round((boxW - gap * 2) / 3.0f));
         int totalW = size * 3 + gap * 2;
-        int x0 = Math.round((sw - totalW) * OrangeKeystrokesConfig.x / 100.0f);
-        int y0 = Math.round((sh - size * 4) * OrangeKeystrokesConfig.y / 100.0f);
-        int radius = squareTheme() ? 0 : (int) OrangeKeystrokesConfig.radius;
+        int radius = squareTheme() ? 0 : Math.round(OrangeKeystrokesConfig.radius * size / 28.0f);
         class_327 font = mc.field_1772;
 
         key(ctx, font, x0 + size + gap, y0, size, size, "W", mc.field_1690.field_1894, radius);
@@ -39,14 +39,14 @@ public final class KeystrokesRenderer {
         key(ctx, font, x0 + size + gap, y0 + size + gap, size, size, "S", mc.field_1690.field_1881, radius);
         key(ctx, font, x0 + (size + gap) * 2, y0 + size + gap, size, size, "D", mc.field_1690.field_1849, radius);
         int rowY = y0 + (size + gap) * 2;
+        if (OrangeKeystrokesConfig.space) {
+            key(ctx, font, x0, rowY, totalW, Math.max(10, size / 2), "", mc.field_1690.field_1903, radius);
+            rowY += Math.max(10, size / 2) + gap;
+        }
         if (OrangeKeystrokesConfig.mouse) {
             int w = (totalW - gap) / 2;
             key(ctx, font, x0, rowY, w, size, "LMB", mc.field_1690.field_1886, radius);
             key(ctx, font, x0 + w + gap, rowY, w, size, "RMB", mc.field_1690.field_1904, radius);
-            rowY += size + gap;
-        }
-        if (OrangeKeystrokesConfig.space) {
-            key(ctx, font, x0, rowY, totalW, Math.max(12, size / 2), "", mc.field_1690.field_1903, radius);
         }
     }
 
@@ -60,9 +60,10 @@ public final class KeystrokesRenderer {
         rounded(ctx, x, y, w, h, radius, border);
         rounded(ctx, x + 1, y + 1, w - 2, h - 2, Math.max(0, radius - 1), bg);
         if (!label.isEmpty()) {
-            int tx = x + (w - font.method_1727(label)) / 2;
+            net.minecraft.class_2561 styled = de.orange.client.OrangeText.ui(label);
+            int tx = x + (w - font.method_27525(styled)) / 2;
             int ty = y + (h - 8) / 2;
-            ctx.method_25303(font, label, tx, ty, text);
+            ctx.method_51439(font, styled, tx, ty, text, false);
         }
     }
 

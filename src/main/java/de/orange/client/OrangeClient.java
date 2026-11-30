@@ -3,6 +3,7 @@ package de.orange.client;
 import de.orange.client.capes.CapeService;
 import de.orange.client.hud.KeystrokesRenderer;
 import de.orange.client.hud.OrangeFpsHud;
+import de.orange.client.hud.OrangeKeystrokesHud;
 import de.orange.client.hud.OrangePingHud;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
@@ -19,7 +20,26 @@ import org.polyfrost.oneconfig.api.hud.v1.HudManager;
 public final class OrangeClient implements ClientModInitializer {
     private static OrangeFpsHud fpsHud;
     private static OrangePingHud pingHud;
+    private static OrangeKeystrokesHud keystrokesHud;
     private static int lastCobweb = -1;
+
+    private static boolean blurChecked = false;
+
+    /** Turns the blurred background of the Right Shift menu on once (the user can switch it off again). */
+    private static void applyBlurDefaultOnce() {
+        if (blurChecked) return;
+        blurChecked = true;
+        try {
+            java.nio.file.Path marker = net.fabricmc.loader.api.FabricLoader.getInstance().getConfigDir()
+                .resolve("orange-blur-default.txt");
+            if (java.nio.file.Files.exists(marker)) return;
+            org.polyfrost.oneconfig.internal.ThemeConfig.enableBackgroundBlur = true;
+            org.polyfrost.oneconfig.internal.ThemeConfig.INSTANCE.save();
+            java.nio.file.Files.writeString(marker, "applied");
+        } catch (Throwable error) {
+            System.err.println("[OrangeClient] Could not apply blur default: " + error);
+        }
+    }
 
     @Override
     public void onInitializeClient() {
@@ -30,12 +50,16 @@ public final class OrangeClient implements ClientModInitializer {
         OrangeCobwebConfig.INSTANCE.preload();
         OrangeKeystrokesConfig.INSTANCE.preload();
         OrangeInventoryLogoConfig.INSTANCE.preload();
+        OrangeZoomConfig.INSTANCE.preload();
+        OrangeFreelookConfig.INSTANCE.preload();
 
         try {
             fpsHud = new OrangeFpsHud();
             pingHud = new OrangePingHud();
             HudManager.register(fpsHud);
             HudManager.register(pingHud);
+            keystrokesHud = new OrangeKeystrokesHud();
+            HudManager.register(keystrokesHud);
         } catch (Throwable error) {
             System.err.println("[OrangeClient] Could not register FPS/Ping HUD: " + error);
         }
@@ -58,7 +82,7 @@ public final class OrangeClient implements ClientModInitializer {
             System.err.println("[OrangeClient] Could not register inventory logo: " + error);
         }
 
-        HudElementRegistry.addLast(class_2960.method_60655("orange", "keystrokes"), KeystrokesRenderer::render);
+        HudElementRegistry.addLast(class_2960.method_60655("orange", "keystrokes"), (ctx, tickCounter) -> KeystrokesRenderer.render(ctx, keystrokesHud));
 
         try {
             net.minecraft.class_2248 cobweb = (net.minecraft.class_2248) class_7923.field_41175
@@ -71,6 +95,9 @@ public final class OrangeClient implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(CapeService::tickPresence);
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             OrangeGammaConfig.tickToggleKey(client.field_1755 != null);
+            applyBlurDefaultOnce();
+            OrangeZoomConfig.tick(client.field_1755 != null);
+            OrangeFreelookConfig.tick(client);
             if (fpsHud != null) OrangeFpsHud.tick(fpsHud, client);
             if (pingHud != null) OrangePingHud.tick(pingHud, client);
             int cobweb = OrangeCobwebConfig.rgb();
