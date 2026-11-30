@@ -11,9 +11,12 @@ public class OrangeItemSizeConfig extends Config {
     @Switch(title = "Enable ItemSize")
     public static boolean enabled = true;
 
+    @SuppressWarnings("deprecation")
     @Button(title = "Per-item sizes", text = "Open item list")
-    public static Runnable openScreen = () -> net.minecraft.class_310.method_1551()
-        .execute(() -> net.minecraft.class_310.method_1551().method_1507(new de.orange.client.gui.ItemSizeScreen()));
+    public static void openScreen() {
+        net.minecraft.class_310.method_1551()
+            .execute(() -> net.minecraft.class_310.method_1551().method_1507(new de.orange.client.gui.ItemSizeScreen()));
+    }
 
     @Slider(title = "Item size in hand (%)", min = 20.0f, max = 250.0f, step = 1.0f)
     public static float handSize = 100.0f;
