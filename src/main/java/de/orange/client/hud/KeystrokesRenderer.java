@@ -116,21 +116,28 @@ public final class KeystrokesRenderer {
         float radius = roundness * size * scale;
         float ring = Math.max(1.5f, RING * size * scale);
         int from = OrangeKeystrokesConfig.argb(OrangeKeystrokesConfig.borderStart, 0xE03D9CCF);
-        int to = OrangeKeystrokesConfig.argb(OrangeKeystrokesConfig.borderEnd, 0xE6EDF3F5);
+        int to = OrangeKeystrokesConfig.borderGradient
+            ? OrangeKeystrokesConfig.argb(OrangeKeystrokesConfig.borderEnd, 0xE6EDF3F5) : from;
         RoundedKeyTextures.Shape shape = RoundedKeyTextures.get(pxW, pxH, radius, ring, from, to);
         int fill = down ? OrangeKeystrokesConfig.pressedArgb()
             : OrangeKeystrokesConfig.argb(OrangeKeystrokesConfig.keyColor, 0x8C101216);
         // The textures hold the exact pixels, so the whole texture maps 1:1 onto key.w x key.h GUI units.
         ctx.method_25293(net.minecraft.class_10799.field_56883, shape.fill, x, y, 0.0f, 0.0f,
             key.w, key.h, pxW, pxH, pxW, pxH, fill);
-        ctx.method_25293(net.minecraft.class_10799.field_56883, shape.ring, x, y, 0.0f, 0.0f,
-            key.w, key.h, pxW, pxH, pxW, pxH, 0xFFFFFFFF);
+        if (OrangeKeystrokesConfig.borderEnabled) {
+            ctx.method_25293(net.minecraft.class_10799.field_56883, shape.ring, x, y, 0.0f, 0.0f,
+                key.w, key.h, pxW, pxH, pxW, pxH, 0xFFFFFFFF);
+        }
     }
 
     /** Simple GUI-pixel version, used only if the textures cannot be created. */
     private static void drawFallback(class_332 ctx, int x, int y, KeystrokesLayout.Key key, int radius, boolean down) {
         int bg = down ? OrangeKeystrokesConfig.pressedArgb()
             : OrangeKeystrokesConfig.argb(OrangeKeystrokesConfig.keyColor, 0x8C101216);
+        if (!OrangeKeystrokesConfig.borderEnabled) {
+            rounded(ctx, x, y, key.w, key.h, radius, bg);
+            return;
+        }
         int border = OrangeKeystrokesConfig.argb(OrangeKeystrokesConfig.borderStart, 0xE03D9CCF);
         rounded(ctx, x, y, key.w, key.h, radius, border);
         rounded(ctx, x + 1, y + 1, key.w - 2, key.h - 2, Math.max(0, radius - 1), bg);

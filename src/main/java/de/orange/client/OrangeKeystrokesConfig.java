@@ -20,10 +20,16 @@ public class OrangeKeystrokesConfig extends Config {
     @Color(title = "Key color", alpha = true)
     public static PolyColor keyColor = new PolyColor(0x8C101216, false, 1.0f);
 
-    @Color(title = "Border color (top left)", alpha = true)
+    @Switch(title = "Show border")
+    public static boolean borderEnabled = true;
+
+    @Color(title = "Border color", alpha = true)
     public static PolyColor borderStart = new PolyColor(0xE03D9CCF, false, 1.0f);
 
-    @Color(title = "Border color (bottom right)", alpha = true)
+    @Switch(title = "Border gradient (fade into a second color)")
+    public static boolean borderGradient = true;
+
+    @Color(title = "Border gradient end color", alpha = true)
     public static PolyColor borderEnd = new PolyColor(0xE6EDF3F5, false, 1.0f);
 
     @Color(title = "Text color", alpha = false)
