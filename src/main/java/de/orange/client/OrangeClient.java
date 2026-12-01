@@ -108,6 +108,7 @@ public final class OrangeClient implements ClientModInitializer {
             OrangeGammaConfig.tickToggleKey(client.field_1755 != null);
             applyBlurDefaultOnce();
             lockHudEditing();
+            OrangeItemSizeConfig.tickOpenKey(client);
             OrangeZoomConfig.tick(client.field_1755 != null);
             OrangeFreelookConfig.tick(client);
             if (fpsHud != null) OrangeFpsHud.tick(fpsHud, client);

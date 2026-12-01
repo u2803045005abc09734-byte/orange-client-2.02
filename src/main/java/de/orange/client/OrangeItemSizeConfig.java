@@ -2,14 +2,30 @@ package de.orange.client;
 
 import org.polyfrost.oneconfig.api.config.v1.Config;
 import org.polyfrost.oneconfig.api.config.v1.annotations.Button;
+import org.polyfrost.oneconfig.api.config.v1.annotations.Keybind;
 import org.polyfrost.oneconfig.api.config.v1.annotations.Slider;
 import org.polyfrost.oneconfig.api.config.v1.annotations.Switch;
 import org.polyfrost.oneconfig.api.config.v1.annotations.Text;
+import org.polyfrost.oneconfig.api.ui.v1.keybind.KeybindManager;
+import org.polyfrost.oneconfig.api.ui.v1.keybind.OneConfigKeybind;
 
 /** ItemSize: size of items in your hand and on the ground, globally or per item. */
 public class OrangeItemSizeConfig extends Config {
     @Switch(title = "Enable ItemSize")
     public static boolean enabled = true;
+
+    @Keybind(title = "Open the item list (search and set sizes)")
+    public static OneConfigKeybind openKey = KeybindManager.builder()
+        .name("ItemSize menu").category("OrangeClient").key(346).build();
+
+    private static boolean openHeld = false;
+
+    /** Opens the ItemSize menu when the key is pressed (in game, no other screen open). */
+    public static void tickOpenKey(net.minecraft.class_310 client) {
+        boolean down = client.field_1755 == null && OrangeKeys.held(openKey);
+        if (down && !openHeld) client.method_1507(new de.orange.client.gui.ItemSizeScreen());
+        openHeld = down;
+    }
 
     @SuppressWarnings("deprecation")
     @Button(title = "Per-item sizes", text = "Open item list")
