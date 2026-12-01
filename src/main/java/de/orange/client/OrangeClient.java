@@ -23,6 +23,17 @@ public final class OrangeClient implements ClientModInitializer {
     private static OrangeKeystrokesHud keystrokesHud;
     private static int lastCobweb = -1;
 
+    /** Keeps HUDs from becoming draggable while only the Right Shift menu is open. */
+    private static void lockHudEditing() {
+        try {
+            if (!HudManager.INSTANCE.isEditorOpen()) {
+                HudManager.isConfigUiOpen = false;
+            }
+        } catch (Throwable ignored) {
+            // HudManager API changed; nothing to lock
+        }
+    }
+
     private static boolean blurChecked = false;
 
     /** Turns the blurred background of the Right Shift menu on once (the user can switch it off again). */
@@ -73,9 +84,9 @@ public final class OrangeClient implements ClientModInitializer {
                         int size = (int) OrangeInventoryLogoConfig.size;
                         int alpha = Math.round(255 * OrangeInventoryLogoConfig.opacity / 100.0f);
                         ctx.method_25293(net.minecraft.class_10799.field_56883,
-                            class_2960.method_60655("orange", "orange_badge.png"),
+                            class_2960.method_60655("orange", "textures/gui/orange_logo_256.png"),
                             scr.field_22789 - size - 8, scr.field_22790 - size - 8,
-                            0.0f, 0.0f, size, size, 1024, 1024, 1024, 1024, (alpha << 24) | 0xFFFFFF);
+                            0.0f, 0.0f, size, size, 256, 256, 256, 256, (alpha << 24) | 0xFFFFFF);
                     });
             });
         } catch (Throwable error) {
@@ -96,6 +107,7 @@ public final class OrangeClient implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             OrangeGammaConfig.tickToggleKey(client.field_1755 != null);
             applyBlurDefaultOnce();
+            lockHudEditing();
             OrangeZoomConfig.tick(client.field_1755 != null);
             OrangeFreelookConfig.tick(client);
             if (fpsHud != null) OrangeFpsHud.tick(fpsHud, client);

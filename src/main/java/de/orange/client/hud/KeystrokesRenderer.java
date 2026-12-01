@@ -25,9 +25,22 @@ public final class KeystrokesRenderer {
         if (mc.field_1724 == null || mc.field_1755 != null || mc.field_1690.field_1842) return;
 
         float boxW = hud.getScaledWidth();
-        if (!(boxW > 20.0f)) return;
-        int x0 = Math.round(hud.getX());
-        int y0 = Math.round(hud.getY());
+        float hx = hud.getX();
+        float hy = hud.getY();
+        float guiScale = (float) mc.method_22683().method_4495();
+        int screenW = mc.method_22683().method_4486();
+        int screenH = mc.method_22683().method_4502();
+        // OneConfig reports HUD geometry in screen pixels or GUI units; pick the one that fits on screen.
+        if (hx + boxW > screenW + 2 || hy > screenH + 2) {
+            hx /= guiScale;
+            hy /= guiScale;
+            boxW /= guiScale;
+        }
+        if (!(boxW > 20.0f)) boxW = 84.0f;
+        if (!(hx >= 0.0f) || hx > screenW - 20) hx = 6.0f;
+        if (!(hy >= 0.0f) || hy > screenH - 20) hy = screenH * 0.4f;
+        int x0 = Math.round(hx);
+        int y0 = Math.round(hy);
         int gap = Math.max(2, Math.round(boxW / 28.0f));
         int size = Math.max(10, Math.round((boxW - gap * 2) / 3.0f));
         int totalW = size * 3 + gap * 2;

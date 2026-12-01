@@ -54,7 +54,15 @@ public abstract class EntityRendererLabelMixin {
             }
         }
         if (!decorated) return;
-        result.method_10852(state.field_53337);
+        class_2561 name = state.field_53337;
+        if (OrangeShieldStatusConfig.enabled) {
+            if (OrangeShieldStatusConfig.isDisabled(entity.method_5628())) {
+                name = name.method_27661().method_27694(style -> style.method_36139(0xFF5555));
+            } else if (de.orange.client.OrangeItems.isBlocking(player)) {
+                name = name.method_27661().method_27694(style -> style.method_36139(0x55FF55));
+            }
+        }
+        result.method_10852(name);
         state.field_53337 = result;
     }
 }

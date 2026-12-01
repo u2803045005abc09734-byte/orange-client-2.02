@@ -167,7 +167,7 @@ ONECONFIG_UI_NAMES = {
 }
 
 # Chatting's chat-window preview shows made-up chat lines from Polyfrost staff.
-CHAT_PREVIEW_NAMES = {b"Wyvest": b"CleanOrange", b"Steve": b"Kiwi_og7", b"Alex": b"Yi1x"}
+CHAT_PREVIEW_NAMES = {b"Wyvest": b"Oxrange", b"Steve": b"Kiwi_og7", b"Alex": b"Yi1x"}
 
 def _chat_preview_fn(text):
     new = CHAT_PREVIEW_NAMES.get(text)

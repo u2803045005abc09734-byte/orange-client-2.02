@@ -2,7 +2,7 @@
 """Writes tablist_uuids.json (names shown in the VanillaHUD tab list preview) with real Mojang UUIDs."""
 import json, sys, urllib.request
 
-NAMES = ["CleanOrange", "Kiwi_og7", "yi1x"]
+NAMES = ["Oxrange", "Kiwi_og7", "yi1x"]
 
 def fetch(url):
     req = urllib.request.Request(url, headers={"User-Agent": "orange-client-bundle"})
