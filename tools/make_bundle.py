@@ -85,8 +85,8 @@ ORANGE_BADGE_B64 = """iVBORw0KGgoAAAANSUhEUgAABAAAAAQACAYAAAB/HSuDAAAABmJLR0QA/w
 
 # Mods shipped as jars inside this repository (own mod / MIT-licensed mods the user supplied).
 LOCAL_MODS = {
-    "orangeshieldfix": ("extra/orange-shield-fix-src.jar", "mods/orange-shield-fix.jar", "OrangeShieldFix"),
-    "armorhud": ("extra/ukus-armor-hud-src.jar", "mods/armor-hud.jar", "ArmorHud"),
+    # OrangeShieldFix was removed on purpose (suspected cause of lag while blocking with a shield).
+    "armorhud":("extra/ukus-armor-hud-src.jar", "mods/armor-hud.jar", "ArmorHud"),
 }
 
 LIBS = {
@@ -121,7 +121,6 @@ _G = {
  "oneconfig": '<circle cx="64" cy="64" r="12"/><path d="M64 28v14M64 86v14M28 64h14M86 64h14M38 38l10 10M80 80l10 10M90 38L80 48M48 80L38 90"/>',
 }
 
-_G["orangeshieldfix"] = '<path d="M64 30l30 10v22c0 20-12 32-30 40-18-8-30-20-30-40V40z"/><path d="M52 64l9 9 16-18"/>'
 _G["armorhud"] = '<path d="M44 40l20-8 20 8 8 16-12 6v30H48V62l-12-6z"/>'
 _G["default"] = '<circle cx="64" cy="64" r="26"/><circle cx="64" cy="64" r="6" fill="#fff" stroke="none"/>'
 _G["performance"] = _G["polydium"]

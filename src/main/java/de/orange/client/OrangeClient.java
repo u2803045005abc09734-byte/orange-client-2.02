@@ -52,6 +52,34 @@ public final class OrangeClient implements ClientModInitializer {
         }
     }
 
+    private static boolean entityDistanceChecked = false;
+
+    /**
+     * Vanilla "Entity Distance" at 50% only draws players up to 32 blocks (2 chunks) away. Sets it back to
+     * 100% (64 blocks for players) once; the player can lower it again afterwards.
+     * Runs from the first client tick because the options do not exist while mods initialise.
+     */
+    private static void applyEntityDistanceDefaultOnce(net.minecraft.class_310 client) {
+        if (entityDistanceChecked || client == null || client.field_1690 == null) return;
+        entityDistanceChecked = true;
+        try {
+            java.nio.file.Path marker = net.fabricmc.loader.api.FabricLoader.getInstance().getConfigDir()
+                .resolve("orange-entity-distance-default.txt");
+            if (java.nio.file.Files.exists(marker)) return;
+            net.minecraft.class_315 options = client.field_1690;
+            net.minecraft.class_7172<Double> distance = options.method_42517();
+            double current = distance.method_41753();
+            if (current < 1.0) {
+                distance.method_41748(1.0);
+                options.method_1640();
+                System.out.println("[OrangeClient] Entity Distance was " + Math.round(current * 100) + "%, reset to 100%");
+            }
+            java.nio.file.Files.writeString(marker, "applied");
+        } catch (Throwable error) {
+            System.err.println("[OrangeClient] Could not reset entity distance: " + error);
+        }
+    }
+
     @Override
     public void onInitializeClient() {
         OrangeGammaConfig.INSTANCE.preload();
@@ -107,6 +135,7 @@ public final class OrangeClient implements ClientModInitializer {
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             OrangeGammaConfig.tickToggleKey(client.field_1755 != null);
             applyBlurDefaultOnce();
+            applyEntityDistanceDefaultOnce(client);
             lockHudEditing();
             OrangeItemSizeConfig.tickOpenKey(client);
             OrangeZoomConfig.tick(client.field_1755 != null);

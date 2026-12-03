@@ -5,7 +5,9 @@
       "file": "orange:font/orange_badge_font.png",
       "ascent": 8,
       "height": 9,
-      "chars": [""]
+      "chars": [
+        "\ue000"
+      ]
     }
   ]
 }

@@ -12,7 +12,8 @@
     "ZoomFovMixin",
     "LivingEntityStatusMixin",
     "EntityRendererLabelMixin",
-    "WindowTitleMixin"
+    "WindowTitleMixin",
+    "InGameHudTabListMixin"
   ],
   "injectors": {
     "defaultRequire": 1
