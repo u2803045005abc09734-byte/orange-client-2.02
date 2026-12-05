@@ -1,14 +1,12 @@
 package de.orange.client;
 
 import de.orange.client.capes.CapeService;
-import de.orange.client.hud.KeystrokesRenderer;
 import de.orange.client.hud.OrangeFpsHud;
 import de.orange.client.hud.OrangeKeystrokesHud;
 import de.orange.client.hud.OrangePingHud;
 import net.fabricmc.api.ClientModInitializer;
 import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.ColorProviderRegistry;
-import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.minecraft.class_2960;
 import net.minecraft.class_7923;
 import org.polyfrost.oneconfig.api.hud.v1.HudManager;
@@ -18,9 +16,6 @@ import org.polyfrost.oneconfig.api.hud.v1.HudManager;
  * Keystrokes, FPS, Ping and cobweb color.
  */
 public final class OrangeClient implements ClientModInitializer {
-    private static OrangeFpsHud fpsHud;
-    private static OrangePingHud pingHud;
-    private static OrangeKeystrokesHud keystrokesHud;
     private static int lastCobweb = -1;
 
     /** Keeps HUDs from becoming draggable while only the Right Shift menu is open. */
@@ -92,15 +87,22 @@ public final class OrangeClient implements ClientModInitializer {
         OrangeZoomConfig.INSTANCE.preload();
         OrangeFreelookConfig.INSTANCE.preload();
 
+        // Each HUD is registered on its own so one failing class cannot take the others down with it.
+        // The registered object is a prototype: OneConfig draws copies of it.
         try {
-            fpsHud = new OrangeFpsHud();
-            pingHud = new OrangePingHud();
-            HudManager.register(fpsHud);
-            HudManager.register(pingHud);
-            keystrokesHud = new OrangeKeystrokesHud();
-            HudManager.register(keystrokesHud);
+            HudManager.register(new OrangeFpsHud());
         } catch (Throwable error) {
-            System.err.println("[OrangeClient] Could not register FPS/Ping HUD: " + error);
+            System.err.println("[OrangeClient] Could not register the FPS HUD: " + error);
+        }
+        try {
+            HudManager.register(new OrangePingHud());
+        } catch (Throwable error) {
+            System.err.println("[OrangeClient] Could not register the Ping HUD: " + error);
+        }
+        try {
+            HudManager.register(new OrangeKeystrokesHud());
+        } catch (Throwable error) {
+            System.err.println("[OrangeClient] Could not register the Keystrokes HUD: " + error);
         }
 
         try {
@@ -121,8 +123,6 @@ public final class OrangeClient implements ClientModInitializer {
             System.err.println("[OrangeClient] Could not register inventory logo: " + error);
         }
 
-        HudElementRegistry.addLast(class_2960.method_60655("orange", "keystrokes"), (ctx, tickCounter) -> KeystrokesRenderer.render(ctx, keystrokesHud));
-
         try {
             net.minecraft.class_2248 cobweb = (net.minecraft.class_2248) class_7923.field_41175
                 .method_63535(class_2960.method_60655("minecraft", "cobweb"));
@@ -140,8 +140,6 @@ public final class OrangeClient implements ClientModInitializer {
             OrangeItemSizeConfig.tickOpenKey(client);
             OrangeZoomConfig.tick(client.field_1755 != null);
             OrangeFreelookConfig.tick(client);
-            if (fpsHud != null) OrangeFpsHud.tick(fpsHud, client);
-            if (pingHud != null) OrangePingHud.tick(pingHud, client);
             int cobweb = OrangeCobwebConfig.rgb();
             if (cobweb != lastCobweb) {
                 if (lastCobweb != -1 && client.field_1769 != null && client.field_1687 != null) {

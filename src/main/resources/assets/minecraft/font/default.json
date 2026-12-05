@@ -1,0 +1,76 @@
+{
+  "providers": [
+    {
+      "type": "bitmap",
+      "file": "orange:font/orange_badge_s1.png",
+      "ascent": 8,
+      "height": 9,
+      "chars": [
+        "\udbfc\udd01"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "orange:font/orange_badge_s2.png",
+      "ascent": 8,
+      "height": 9,
+      "chars": [
+        "\udbfc\udd02"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "orange:font/orange_badge_s3.png",
+      "ascent": 8,
+      "height": 9,
+      "chars": [
+        "\udbfc\udd03"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "orange:font/orange_badge_s4.png",
+      "ascent": 8,
+      "height": 9,
+      "chars": [
+        "\udbfc\udd04"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "orange:font/orange_badge_s5.png",
+      "ascent": 8,
+      "height": 9,
+      "chars": [
+        "\udbfc\udd05"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "orange:font/orange_badge_s6.png",
+      "ascent": 8,
+      "height": 9,
+      "chars": [
+        "\udbfc\udd06"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "orange:font/orange_badge_s7.png",
+      "ascent": 8,
+      "height": 9,
+      "chars": [
+        "\udbfc\udd07"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "orange:font/orange_badge_s8.png",
+      "ascent": 8,
+      "height": 9,
+      "chars": [
+        "\udbfc\udd08"
+      ]
+    }
+  ]
+}

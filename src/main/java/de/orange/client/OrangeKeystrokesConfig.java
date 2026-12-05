@@ -11,6 +11,10 @@ public class OrangeKeystrokesConfig extends Config {
     @Switch(title = "Enable Keystrokes")
     public static boolean enabled = true;
 
+    /** Size of the keys in percent. The "Edit HUD" screen can scale the whole HUD on top of this. */
+    @Slider(title = "Size (%)", min = 50.0f, max = 300.0f, step = 5.0f)
+    public static float size = 100.0f;
+
     @Switch(title = "Use Right Shift GUI color when pressed")
     public static boolean useAccent = true;
 

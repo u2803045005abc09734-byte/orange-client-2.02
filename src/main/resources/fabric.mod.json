@@ -11,6 +11,9 @@
   "icon": "assets/orange/icon.png",
   "environment": "client",
   "entrypoints": {
+    "preLaunch": [
+      "de.orange.client.OrangePreLaunch"
+    ],
     "client": [
       "de.orange.client.OrangeClient"
     ]

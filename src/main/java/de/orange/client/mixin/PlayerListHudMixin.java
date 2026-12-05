@@ -20,6 +20,9 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
  */
 @Mixin(class_355.class)
 public abstract class PlayerListHudMixin {
+    /** Only used to leave one line in latest.log that shows the hook ran. */
+    private static boolean logged;
+
     @Inject(method = "method_1918", at = @At("RETURN"), cancellable = true)
     private void orange$clientBadge(class_640 entry, CallbackInfoReturnable<class_2561> cir) {
         if (entry == null) {
@@ -35,7 +38,10 @@ public abstract class PlayerListHudMixin {
             return;
         }
 
-        // The badge font must only style the glyph itself; siblings inherit the parent's style.
+        if (!logged) {
+            logged = true;
+            System.out.println("[OrangeClient] Tab list badge: first badge drawn (self=" + self + ", preview=" + preview + ")");
+        }
         class_5250 result = class_2561.method_43473();
         result.method_10852(OrangeText.tabBadge());
         result.method_10852(class_2561.method_43470((String)" "));

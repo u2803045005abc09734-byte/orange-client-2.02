@@ -12,6 +12,8 @@ with zipfile.ZipFile(io.BytesIO(raw)) as z:
     for name in z.namelist():
         if name.startswith("META-INF/jars/") and name.endswith(".jar"):
             (out / Path(name).name).write_bytes(z.read(name))
+# LegacyHud (used by the Keystrokes HUD) lives in OneConfig's own jar, not in one of the nested jars.
+(out / "oneconfig-main.jar").write_bytes(raw)
 print("OneConfig", version, "->", sorted(p.name for p in out.glob("*.jar"))[:6], "...")
 
 # PolyCompose carries the Compose runtime that OneConfig's Hud classes reference in their signatures.

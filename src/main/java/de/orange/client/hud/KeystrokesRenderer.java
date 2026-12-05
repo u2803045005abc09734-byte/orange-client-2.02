@@ -5,10 +5,15 @@ import net.minecraft.class_304;
 import net.minecraft.class_310;
 import net.minecraft.class_327;
 import net.minecraft.class_332;
+import org.joml.Matrix3x2fStack;
 
 /**
  * Draws the Keystrokes HUD: smooth, pixel-exact rounded keys with a thin gradient outline.
  * Colors and roundness are configurable in the Right Shift menu.
+ *
+ * <p>OneConfig calls {@link #render} with the matrix already moved to the HUD's position and scaled by its
+ * scale, both in the game and in the HUD editor. The keys are therefore laid out from the origin, and each
+ * key's texture is generated for the exact number of screen pixels it covers.
  */
 public final class KeystrokesRenderer {
     private KeystrokesRenderer() {}
@@ -25,35 +30,21 @@ public final class KeystrokesRenderer {
         }
     }
 
-    public static void render(class_332 ctx, de.orange.client.hud.OrangeKeystrokesHud hud) {
-        if (!OrangeKeystrokesConfig.enabled || hud == null) return;
+    public static void render(class_332 ctx, KeystrokesLayout layout) {
         class_310 mc = class_310.method_1551();
-        if (mc.field_1724 == null || mc.field_1755 != null || mc.field_1690.field_1842) return;
+        if (mc == null || mc.field_1690 == null || mc.method_22683() == null) return;
 
-        float boxW = hud.getScaledWidth();
-        float hx = hud.getX();
-        float hy = hud.getY();
-        float guiScale = (float) mc.method_22683().method_4495();
-        int screenW = mc.method_22683().method_4486();
-        int screenH = mc.method_22683().method_4502();
-        // OneConfig reports HUD geometry in screen pixels or GUI units; pick the one that fits on screen.
-        if (hx + boxW > screenW + 2 || hy > screenH + 2) {
-            hx /= guiScale;
-            hy /= guiScale;
-            boxW /= guiScale;
-        }
-        if (!(boxW > 20.0f)) boxW = 84.0f;
-        if (!(hx >= 0.0f) || hx > screenW - 20) hx = 6.0f;
-        if (!(hy >= 0.0f) || hy > screenH - 20) hy = screenH * 0.4f;
-        int x0 = Math.round(hx);
-        int y0 = Math.round(hy);
-
-        KeystrokesLayout layout = new KeystrokesLayout(boxW, OrangeKeystrokesConfig.space, OrangeKeystrokesConfig.mouse);
         float roundness = squareTheme() ? 0.0f : OrangeKeystrokesConfig.roundness / 100.0f;
         class_327 font = mc.field_1772;
-        int scale = Math.max(1, Math.round(guiScale));
 
-        boolean smooth = !texturesBroken;
+        Matrix3x2fStack pose = ctx.method_51448();
+        float hudScale = pose.m00();
+        float guiScale = (float) mc.method_22683().method_4495();
+        float originX = pose.m20() * guiScale;
+        float originY = pose.m21() * guiScale;
+        float pxPerUnit = hudScale * guiScale;
+
+        boolean smooth = !texturesBroken && hudScale > 0.0f && guiScale > 0.0f;
         if (smooth) {
             try {
                 RoundedKeyTextures.beginFrame();
@@ -64,15 +55,24 @@ public final class KeystrokesRenderer {
         }
 
         for (KeystrokesLayout.Key key : layout.keys) {
-            class_304 binding = binding(mc, key.id);
-            boolean down = binding.method_1434();
-            String label = key.id.length() <= 3 ? key.id : "";
-            int x = x0 + key.x;
-            int y = y0 + key.y;
+            boolean down = binding(mc, key.id).method_1434();
             boolean drawn = false;
             if (smooth) {
+                // The exact screen pixels this key covers, so the texture maps 1:1 at any HUD or GUI scale.
+                int x0 = Math.round(originX + key.x * pxPerUnit);
+                int y0 = Math.round(originY + key.y * pxPerUnit);
+                int pxW = Math.max(1, Math.round(originX + (key.x + key.w) * pxPerUnit) - x0);
+                int pxH = Math.max(1, Math.round(originY + (key.y + key.h) * pxPerUnit) - y0);
                 try {
-                    drawSmooth(ctx, x, y, key, layout.size, scale, roundness, down);
+                    pose.pushMatrix();
+                    try {
+                        // From here on one unit is one screen pixel.
+                        pose.identity();
+                        pose.scale(1.0f / guiScale, 1.0f / guiScale);
+                        drawSmooth(ctx, x0, y0, pxW, pxH, layout.size * pxPerUnit, roundness, down);
+                    } finally {
+                        pose.popMatrix();
+                    }
                     drawn = true;
                 } catch (Throwable error) {
                     fail(error);
@@ -80,13 +80,14 @@ public final class KeystrokesRenderer {
                 }
             }
             if (!drawn) {
-                drawFallback(ctx, x, y, key, Math.round(roundness * layout.size), down);
+                drawFallback(ctx, key.x, key.y, key, Math.round(roundness * layout.size), down);
             }
+            String label = key.id.length() <= 3 ? key.id : "";
             if (!label.isEmpty()) {
                 int text = OrangeKeystrokesConfig.argb(OrangeKeystrokesConfig.textColor, 0xFFFFFFFF) | 0xFF000000;
                 net.minecraft.class_2561 styled = de.orange.client.OrangeText.ui(label);
-                int tx = x + (key.w - font.method_27525(styled)) / 2;
-                int ty = y + (key.h - 8) / 2;
+                int tx = key.x + (key.w - font.method_27525(styled)) / 2;
+                int ty = key.y + (key.h - 8) / 2;
                 ctx.method_51439(font, styled, tx, ty, text, false);
             }
         }
@@ -109,28 +110,26 @@ public final class KeystrokesRenderer {
         }
     }
 
-    private static void drawSmooth(class_332 ctx, int x, int y, KeystrokesLayout.Key key, int size, int scale,
+    /** Draws one key at screen pixel (x, y) with a size of pxW x pxH pixels; the caller sets up pixel units. */
+    private static void drawSmooth(class_332 ctx, int x, int y, int pxW, int pxH, float keyEdgePx,
                                    float roundness, boolean down) {
-        int pxW = key.w * scale;
-        int pxH = key.h * scale;
-        float radius = roundness * size * scale;
-        float ring = Math.max(1.5f, RING * size * scale);
+        float radius = roundness * keyEdgePx;
+        float ring = Math.max(1.5f, RING * keyEdgePx);
         int from = OrangeKeystrokesConfig.argb(OrangeKeystrokesConfig.borderStart, 0xE03D9CCF);
         int to = OrangeKeystrokesConfig.borderGradient
             ? OrangeKeystrokesConfig.argb(OrangeKeystrokesConfig.borderEnd, 0xE6EDF3F5) : from;
         RoundedKeyTextures.Shape shape = RoundedKeyTextures.get(pxW, pxH, radius, ring, from, to);
         int fill = down ? OrangeKeystrokesConfig.pressedArgb()
             : OrangeKeystrokesConfig.argb(OrangeKeystrokesConfig.keyColor, 0x8C101216);
-        // The textures hold the exact pixels, so the whole texture maps 1:1 onto key.w x key.h GUI units.
         ctx.method_25293(net.minecraft.class_10799.field_56883, shape.fill, x, y, 0.0f, 0.0f,
-            key.w, key.h, pxW, pxH, pxW, pxH, fill);
+            pxW, pxH, pxW, pxH, pxW, pxH, fill);
         if (OrangeKeystrokesConfig.borderEnabled) {
             ctx.method_25293(net.minecraft.class_10799.field_56883, shape.ring, x, y, 0.0f, 0.0f,
-                key.w, key.h, pxW, pxH, pxW, pxH, 0xFFFFFFFF);
+                pxW, pxH, pxW, pxH, pxW, pxH, 0xFFFFFFFF);
         }
     }
 
-    /** Simple GUI-pixel version, used only if the textures cannot be created. */
+    /** Simple version in HUD units, used only if the textures cannot be created. */
     private static void drawFallback(class_332 ctx, int x, int y, KeystrokesLayout.Key key, int radius, boolean down) {
         int bg = down ? OrangeKeystrokesConfig.pressedArgb()
             : OrangeKeystrokesConfig.argb(OrangeKeystrokesConfig.keyColor, 0x8C101216);
