@@ -2,6 +2,7 @@ package de.orange.client.gui;
 
 import de.orange.client.OrangeItemSizeConfig;
 import de.orange.client.OrangeText;
+import de.orange.client.hud.RoundedDraw;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -25,6 +26,26 @@ public final class ItemSizeScreen extends class_437 {
     private static final int ORANGE = 0xFFFF7A00;
     private static final int ROW_H = 22;
     private static final int OPEN_H = 66;
+
+    // Same look as the Right Shift menu: dark glass, rounded corners, accent color.
+    private static final int PANEL = 0xE6121418;
+    private static final int PANEL_BORDER = 0x33FFFFFF;
+    private static final int CARD = 0x1FFFFFFF;
+    private static final int CARD_HOVER = 0x38FFFFFF;
+    private static final int FIELD = 0xFF0C0E11;
+    private static final int TRACK = 0xFF2A2E34;
+    private static final int PANEL_RADIUS = 12;
+
+    /** The accent color of the Right Shift menu (orange unless the theme says otherwise). */
+    private static int accent() {
+        try {
+            org.polyfrost.compose.render.PolyColor color = org.polyfrost.oneconfig.internal.ThemeConfig.accentColor;
+            if (color != null) return 0xFF000000 | (color.getRawArgb() & 0xFFFFFF);
+        } catch (Throwable ignored) {
+            // fall through to orange
+        }
+        return ORANGE;
+    }
 
     private static final class Entry {
         final String id;
@@ -82,8 +103,8 @@ public final class ItemSizeScreen extends class_437 {
     private int panelH() { return Math.min(320, this.field_22790 - 24); }
     private int px() { return (this.field_22789 - panelW()) / 2; }
     private int py() { return (this.field_22790 - panelH()) / 2; }
-    private int listTop() { return py() + 58; }
-    private int listBottom() { return py() + panelH() - 10; }
+    private int listTop() { return py() + 66; }
+    private int listBottom() { return py() + panelH() - 12; }
 
     private int contentHeight() {
         int h = shown.size() * ROW_H;
@@ -141,11 +162,11 @@ public final class ItemSizeScreen extends class_437 {
         int py = py();
         int pw = panelW();
         // "Reset all"
-        if (my >= py + 12 && my <= py + 28 && mx >= px + pw - 80 && mx <= px + pw - 12) {
+        if (my >= py + 10 && my <= py + 28 && mx >= px + pw - 86 && mx <= px + pw - 14) {
             OrangeItemSizeConfig.clearAll();
             return;
         }
-        if (my < listTop() || my > listBottom() || mx < px + 8 || mx > px + pw - 8) return;
+        if (my < listTop() || my > listBottom() || mx < px + 10 || mx > px + pw - 10) return;
         int y = listTop() - Math.round(scroll);
         for (Entry entry : shown) {
             boolean open = entry.id.equals(expanded);
@@ -169,7 +190,7 @@ public final class ItemSizeScreen extends class_437 {
                         return;
                     }
                 }
-                if (my >= by + 48 && my <= by + 62 && mx >= px + 16 && mx <= px + 80) {
+                if (my >= by + 46 && my <= by + 61 && mx >= px + 20 && mx <= px + 70) {
                     OrangeItemSizeConfig.setSizes(entry.id, 1.0f, 1.0f);
                     return;
                 }
@@ -198,6 +219,12 @@ public final class ItemSizeScreen extends class_437 {
         ctx.method_51439(this.field_22793, OrangeText.ui(text), x, y, color, false);
     }
 
+    /** Text centered inside a box of the given width. */
+    private void centeredText(class_332 ctx, String text, int x, int width, int y, int color) {
+        int w = this.field_22793.method_27525(OrangeText.ui(text));
+        text(ctx, text, x + (width - w) / 2, y, color);
+    }
+
     @Override
     public void method_25394(class_332 ctx, int mouseX, int mouseY, float delta) {
         class_310 mc = class_310.method_1551();
@@ -207,28 +234,29 @@ public final class ItemSizeScreen extends class_437 {
         if (!down) dragging = -1;
         wasDown = down;
 
-        class_327 font = this.field_22793;
         int px = px();
         int py = py();
         int pw = panelW();
         int ph = panelH();
+        int accent = accent();
 
+        RoundedDraw.beginFrame();
         ctx.method_25294(0, 0, this.field_22789, this.field_22790, 0x99000000);
-        ctx.method_25294(px, py, px + pw, py + ph, 0xE6121418);
-        ctx.method_25294(px, py, px + pw, py + 1, 0x40FFFFFF);
-        ctx.method_25294(px, py + ph - 1, px + pw, py + ph, 0x40FFFFFF);
-        ctx.method_25294(px, py, px + 1, py + ph, 0x40FFFFFF);
-        ctx.method_25294(px + pw - 1, py, px + pw, py + ph, 0x40FFFFFF);
+        RoundedDraw.box(ctx, px, py, pw, ph, PANEL_RADIUS, PANEL, 1.0f, PANEL_BORDER);
 
-        text(ctx, "ITEM SIZE", px + 12, py + 12, ORANGE);
-        text(ctx, "RESET ALL", px + pw - 78, py + 12, 0xFFB0B4BA);
-        text(ctx, "Change how big items look in your hand and on the ground.", px + 12, py + 26, 0xFF7A7F87);
+        text(ctx, "ITEM SIZE", px + 14, py + 14, accent);
+        text(ctx, "Change how big items look in your hand and on the ground.", px + 14, py + 28, 0xFF7A7F87);
+
+        // "Reset all" button
+        int resetX = px + pw - 86;
+        boolean resetHover = mouseX >= resetX && mouseX <= resetX + 72 && mouseY >= py + 10 && mouseY <= py + 28;
+        RoundedDraw.fill(ctx, resetX, py + 10, 72, 18, 9, resetHover ? CARD_HOVER : CARD);
+        centeredText(ctx, "RESET ALL", resetX, 72, py + 15, resetHover ? 0xFFFFFFFF : 0xFFB0B4BA);
 
         // search box
-        ctx.method_25294(px + 10, py + 38, px + pw - 10, py + 54, 0xFF0C0E11);
-        ctx.method_25294(px + 10, py + 53, px + pw - 10, py + 54, ORANGE);
+        RoundedDraw.box(ctx, px + 10, py + 40, pw - 20, 20, 10, FIELD, 1.0f, (accent & 0xFFFFFF) | 0x99000000);
         String shownQuery = query.isEmpty() ? "Search items..." : query + ((System.currentTimeMillis() / 500) % 2 == 0 ? "_" : "");
-        text(ctx, shownQuery, px + 16, py + 42, query.isEmpty() ? 0xFF6B7078 : 0xFFFFFFFF);
+        text(ctx, shownQuery, px + 22, py + 46, query.isEmpty() ? 0xFF6B7078 : 0xFFFFFFFF);
 
         clampScroll();
         ctx.method_44379(px + 8, listTop(), px + pw - 8, listBottom());
@@ -237,16 +265,18 @@ public final class ItemSizeScreen extends class_437 {
             boolean open = entry.id.equals(expanded);
             int rowBottom = y + ROW_H + (open ? OPEN_H : 0);
             if (rowBottom >= listTop() && y <= listBottom()) {
-                boolean hover = mouseY >= y && mouseY < y + ROW_H && mouseX >= px + 8 && mouseX <= px + pw - 8
+                boolean hover = mouseY >= y && mouseY < y + ROW_H && mouseX >= px + 10 && mouseX <= px + pw - 10
                     && mouseY >= listTop() && mouseY <= listBottom();
-                ctx.method_25294(px + 8, y + 1, px + pw - 8, y + ROW_H - 1, hover ? 0x40FFFFFF : 0x1AFFFFFF);
-                ctx.method_51427(entry.stack, px + 14, y + 3);
-                text(ctx, entry.name, px + 36, y + 7, 0xFFFFFFFF);
+                // an open entry is one card that contains its sliders
+                RoundedDraw.fill(ctx, px + 10, y + 1, pw - 20, (open ? ROW_H + OPEN_H - 4 : ROW_H - 2), 7,
+                    hover ? CARD_HOVER : CARD);
+                ctx.method_51427(entry.stack, px + 16, y + 3);
+                text(ctx, entry.name, px + 38, y + 7, 0xFFFFFFFF);
                 if (OrangeItemSizeConfig.isCustom(entry.id)) {
-                    ctx.method_25294(px + pw - 34, y + 9, px + pw - 29, y + 14, ORANGE);
+                    RoundedDraw.fill(ctx, px + pw - 36, y + 8, 6, 6, 3, accent);
                 }
-                text(ctx, open ? "v" : ">", px + pw - 22, y + 7, 0xFFB0B4BA);
-                if (open) drawSettings(ctx, entry, px, y + ROW_H, pw);
+                text(ctx, open ? "v" : ">", px + pw - 24, y + 7, 0xFFB0B4BA);
+                if (open) drawSettings(ctx, entry, px, y + ROW_H, pw, mouseX, mouseY, accent);
             }
             y = rowBottom;
         }
@@ -257,14 +287,13 @@ public final class ItemSizeScreen extends class_437 {
             int trackH = listBottom() - listTop();
             int barH = Math.max(18, Math.round(trackH * (trackH / (float) contentHeight())));
             int barY = listTop() + Math.round((trackH - barH) * (scroll / max));
-            ctx.method_25294(px + pw - 6, barY, px + pw - 4, barY + barH, 0x80FF7A00);
+            RoundedDraw.fill(ctx, px + pw - 8, barY, 3, barH, 1.5f, (accent & 0xFFFFFF) | 0x99000000);
         }
     }
 
-    private void drawSettings(class_332 ctx, Entry entry, int px, int by, int pw) {
+    private void drawSettings(class_332 ctx, Entry entry, int px, int by, int pw, int mouseX, int mouseY, int accent) {
         float[] sizes = OrangeItemSizeConfig.sizesOf(entry.id);
         int colW = (pw - 48) / 2;
-        ctx.method_25294(px + 12, by, px + 13, by + OPEN_H - 6, 0x66FF7A00);
         text(ctx, "MODEL PREVIEW", px + 20, by + 2, 0xFFB0B4BA);
         String[] labels = {"1ST PERSON", "GROUND"};
         for (int col = 0; col < 2; col++) {
@@ -275,13 +304,20 @@ public final class ItemSizeScreen extends class_437 {
             float value = sizes[col];
             float t = (value - 0.2f) / (rangeMax(col) - 0.2f);
             t = Math.max(0.0f, Math.min(1.0f, t));
-            ctx.method_25294(sx, trackY, sx + trackW, trackY + 3, 0xFF2A2E34);
-            ctx.method_25294(sx, trackY, sx + Math.round(trackW * t), trackY + 3, ORANGE);
-            int kx = sx + Math.round(trackW * t);
-            ctx.method_25294(kx - 2, trackY - 4, kx + 3, trackY + 7, 0xFFFFFFFF);
+            int filled = Math.round(trackW * t);
+            RoundedDraw.fill(ctx, sx, trackY, trackW, 4, 2, TRACK);
+            if (filled > 0) {
+                // The accent part is the same rounded track, cut off at the knob.
+                ctx.method_44379(sx, trackY - 1, sx + filled, trackY + 5);
+                RoundedDraw.fill(ctx, sx, trackY, trackW, 4, 2, accent);
+                ctx.method_44380();
+            }
+            RoundedDraw.fill(ctx, sx + filled - 5.5f, trackY + 2 - 5.5f, 11, 11, 5.5f, 0xFFFFFFFF);
             text(ctx, String.format(Locale.ROOT, "%.2f", value), sx + trackW + 8, trackY - 4, 0xFFFFFFFF);
         }
-        text(ctx, "RESET", px + 20, by + 50, 0xFF9AA0A8);
+        boolean hover = mouseX >= px + 20 && mouseX <= px + 70 && mouseY >= by + 46 && mouseY <= by + 61;
+        RoundedDraw.fill(ctx, px + 20, by + 46, 50, 15, 7.5f, hover ? CARD_HOVER : CARD);
+        centeredText(ctx, "RESET", px + 20, 50, by + 50, hover ? 0xFFFFFFFF : 0xFF9AA0A8);
     }
 
     @Override

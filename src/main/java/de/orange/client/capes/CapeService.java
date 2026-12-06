@@ -62,7 +62,71 @@ public final class CapeService {
     private static final Set<UUID> CAPE_LOADING = ConcurrentHashMap.newKeySet();
     private static final long CAPE_REFRESH_NANOS = Duration.ofSeconds(60).toNanos();
 
+    /** Largest cape PNG file (kept in step with the Orange API, which accepts up to 16 MiB). */
+    private static final int MAX_CAPE_BYTES = 16 * 1024 * 1024;
+    /** Widest cape texture that is accepted at all; its height is half of it (8192x4096). */
+    private static final int MAX_CAPE_WIDTH = 8192;
+    /**
+     * Wider textures are scaled down to this width before they are uploaded to the graphics card: a cape never
+     * covers more than a few hundred screen pixels, and an 8192-wide texture would take 128 MiB of video memory.
+     */
+    private static final int MAX_CAPE_TEXTURE_WIDTH = 2048;
+
     private CapeService() {
+    }
+
+    /** Width and height from the PNG header (the IHDR chunk), or null if the bytes do not start like a PNG. */
+    private static int[] pngSize(byte[] png) {
+        if (png == null || png.length < 24) {
+            return null;
+        }
+        // 8 byte signature, then the IHDR chunk: length (4), "IHDR" (4), width (4), height (4)
+        if ((png[0] & 0xFF) != 0x89 || png[1] != 'P' || png[2] != 'N' || png[3] != 'G') {
+            return null;
+        }
+        if (png[12] != 'I' || png[13] != 'H' || png[14] != 'D' || png[15] != 'R') {
+            return null;
+        }
+        int width = ((png[16] & 0xFF) << 24) | ((png[17] & 0xFF) << 16) | ((png[18] & 0xFF) << 8) | (png[19] & 0xFF);
+        int height = ((png[20] & 0xFF) << 24) | ((png[21] & 0xFF) << 16) | ((png[22] & 0xFF) << 8) | (png[23] & 0xFF);
+        return new int[] {width, height};
+    }
+
+    /** A texture the cape model can use: 64k x 32k pixels (64x32, 128x64, ... up to 8192x4096). */
+    private static boolean validCapeSize(int width, int height) {
+        return width >= 64 && width <= MAX_CAPE_WIDTH && width % 64 == 0 && height == width / 2;
+    }
+
+    /**
+     * Decodes a cape PNG, scaling it down to {@link #MAX_CAPE_TEXTURE_WIDTH} if it is wider. Returns null if the
+     * image is not a cape texture. The size is read from the header first so that an oversized image is never decoded.
+     * Does not touch the render thread: a large PNG takes a moment to decode.
+     */
+    private static class_1011 decodeCape(byte[] png) throws IOException {
+        int[] size = pngSize(png);
+        if (size == null || !validCapeSize(size[0], size[1])) {
+            return null;
+        }
+        class_1011 image = class_1011.method_49277(png);
+        int width = image.method_4307();
+        int height = image.method_4323();
+        if (!validCapeSize(width, height)) {
+            image.close();
+            return null;
+        }
+        if (width <= MAX_CAPE_TEXTURE_WIDTH) {
+            return image;
+        }
+        class_1011 small = new class_1011(MAX_CAPE_TEXTURE_WIDTH, MAX_CAPE_TEXTURE_WIDTH / 2, false);
+        try {
+            image.method_4300(0, 0, width, height, small);
+            return small;
+        } catch (RuntimeException error) {
+            small.close();
+            throw error;
+        } finally {
+            image.close();
+        }
     }
 
     public record CapeStatus(boolean published, String message) {
@@ -203,7 +267,7 @@ public final class CapeService {
                 }
 
                 byte[] png = response.body();
-                if (png == null || png.length == 0 || png.length > 256 * 1024) {
+                if (png == null || png.length == 0 || png.length > MAX_CAPE_BYTES) {
                     return;
                 }
 
@@ -216,18 +280,21 @@ public final class CapeService {
                     "capes/" + playerUuid.toString().replace("-", "")
                 );
 
+                // Decoded here on the network thread; only registering the texture needs the render thread.
+                class_1011 image = decodeCape(png);
+                if (image == null) {
+                    return;
+                }
                 client.execute(() -> {
+                    class_1043 texture = null;
                     try {
-                        class_1011 image = class_1011.method_49277(png);
-                        int cw = image.method_4307();
-                        if (cw < 64 || cw > 1024 || cw % 64 != 0 || image.method_4323() != cw / 2) {
-                            image.close();
-                            return;
-                        }
-                        class_1043 texture = new class_1043(() -> "Orange cape " + playerUuid, image);
+                        texture = new class_1043(() -> "Orange cape " + playerUuid, image);
                         client.method_1531().method_4616(textureId, texture);
                         CAPE_TEXTURES.put(playerUuid, textureId);
                     } catch (Exception error) {
+                        if (texture == null) {
+                            image.close();
+                        }
                         tracingUnavailable(playerUuid, error);
                     }
                 });
@@ -328,8 +395,8 @@ public final class CapeService {
     public static CompletableFuture<String> publishCape(byte[] png) {
         return CompletableFuture.supplyAsync(() -> {
             try {
-                if (png == null || png.length == 0 || png.length > 256 * 1024) {
-                    throw new IllegalArgumentException("Das PNG muss kleiner als 256 KiB sein.");
+                if (png == null || png.length == 0 || png.length > MAX_CAPE_BYTES) {
+                    throw new IllegalArgumentException("Das PNG muss kleiner als 16 MiB sein.");
                 }
                 String token = ensureCurrentSession();
                 HttpResponse<String> response = sendAuthorized(token, "/v1/capes/me", "PUT", "image/png", png);
@@ -469,7 +536,7 @@ public final class CapeService {
             throw new IOException("Cape-Server antwortet mit HTTP " + response.statusCode() + ".");
         }
         byte[] png = response.body();
-        if (png == null || png.length == 0 || png.length > 256 * 1024) {
+        if (png == null || png.length == 0 || png.length > MAX_CAPE_BYTES) {
             throw new IOException("Die heruntergeladene Cape-PNG ist ungültig oder zu groß.");
         }
         return png;
