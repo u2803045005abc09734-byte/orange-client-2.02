@@ -13,7 +13,9 @@
     "LivingEntityStatusMixin",
     "EntityRendererLabelMixin",
     "WindowTitleMixin",
-    "InGameHudTabListMixin"
+    "InGameHudTabListMixin",
+    "OrangeCrosshairProfileMixin",
+    "OrangeVanillaCrosshairMixin"
   ],
   "injectors": {
     "defaultRequire": 1

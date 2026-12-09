@@ -285,6 +285,116 @@ def _vanillahud_preview_only_in_editor(data):
         raise SystemExit(f"VanillaHud.previewing() patch pattern matched {n} times")
     return new
 
+# --- OrangeCrosshair (polycrosshair 2.0.11) -------------------------------------------------------------------------------
+# The crosshair must always be drawn solid. polycrosshair can draw it "inverted" (Vanilla Blending: the colors behind the crosshair
+# are inverted, so it looks see-through and a colored crosshair, e.g. the Enemy one, shows the wrong colors), and its pen color has an
+# alpha slider. All patches below keep the code length and the operand stack the same, so the stack map frames stay valid.
+_CP_SIZES = {3: 5, 4: 5, 5: 9, 6: 9, 7: 3, 8: 3, 9: 5, 10: 5, 11: 5, 12: 5, 15: 4, 16: 3, 17: 5, 18: 5, 19: 3, 20: 3}
+
+def _class_pool(data):
+    """Constant pool of a class file: {index: entry}. Utf8 -> (1, bytes); Class/String -> (tag, utf8/index);
+    Field/Method/InterfaceMethod ref and NameAndType -> (tag, first index, second index)."""
+    count = int.from_bytes(data[8:10], "big")
+    pos, i, pool = 10, 1, {}
+    while i < count:
+        tag = data[pos]
+        if tag == 1:
+            ln = int.from_bytes(data[pos + 1:pos + 3], "big")
+            pool[i] = (1, data[pos + 3:pos + 3 + ln])
+            pos += 3 + ln
+        else:
+            if tag in (7, 8):
+                pool[i] = (tag, int.from_bytes(data[pos + 1:pos + 3], "big"))
+            elif tag in (9, 10, 11, 12):
+                pool[i] = (tag, int.from_bytes(data[pos + 1:pos + 3], "big"), int.from_bytes(data[pos + 3:pos + 5], "big"))
+            pos += _CP_SIZES[tag]
+            if tag in (5, 6):
+                i += 1
+        i += 1
+    return pool
+
+def _methodref(pool, owner, name, desc=None):
+    """Index of the one Methodref `owner.name` (SystemExit when it is missing or ambiguous)."""
+    found = []
+    for index, entry in pool.items():
+        if entry[0] != 10:
+            continue
+        cls, nat = pool[entry[1]], pool[entry[2]]
+        if pool[cls[1]][1] == owner and pool[nat[1]][1] == name and (desc is None or pool[nat[2]][1] == desc):
+            found.append(index)
+    if len(found) != 1:
+        raise SystemExit(f"polycrosshair patch: expected one method reference {owner.decode()}.{name.decode()}, found {len(found)}")
+    return found[0]
+
+def _u2(value):
+    return value.to_bytes(2, "big")
+
+def _replace_exactly_once(data, old, new, what):
+    n = data.count(old)
+    if n != 1:
+        raise SystemExit(f"polycrosshair patch '{what}': byte pattern found {n} times, expected once")
+    return data.replace(old, new)
+
+_XH_PROFILE = b"org/polyfrost/crosshair/config/CrosshairProfile"
+_XH_VANILLA = b"org/polyfrost/crosshair/config/VanillaCrosshair"
+_XH_DEPENDS = (b"org/polyfrost/oneconfig/api/config/v1/Dependencies", b"dependsOn$default")
+
+def _crosshair_never_inverted(data):
+    """CrosshairRenderer.draw() and drawVanilla(): `blending = Intrinsics.areEqual(x.getBlendingEnabled().get(), true)` becomes `false`
+    (invokestatic areEqual -> pop, pop, iconst_0), so the crosshair is never drawn inverted/see-through, whatever the saved setting says."""
+    pool = _class_pool(data)
+    get_value = _methodref(pool, b"org/polyfrost/oneconfig/api/config/v1/Property", b"get", b"()Ljava/lang/Object;")
+    value_of = _methodref(pool, b"java/lang/Boolean", b"valueOf", b"(Z)Ljava/lang/Boolean;")
+    are_equal = _methodref(pool, b"kotlin/jvm/internal/Intrinsics", b"areEqual", b"(Ljava/lang/Object;Ljava/lang/Object;)Z")
+    for owner in (_XH_PROFILE, _XH_VANILLA):
+        blending = _methodref(pool, owner, b"getBlendingEnabled")
+        head = b"\xb6" + _u2(blending) + b"\xb6" + _u2(get_value) + b"\x04\xb8" + _u2(value_of)
+        data = _replace_exactly_once(data, head + b"\xb8" + _u2(are_equal), head + b"\x57\x57\x03",
+                                     "never inverted " + owner.decode().rsplit("/", 1)[-1])
+    return data
+
+def _crosshair_options_hidden_while_profile_off(data):
+    """ModConfig.<clinit>: the options of a crosshair profile (Normal, Friendly, Enemy, Elytra) were only greyed out while the profile is off.
+    dependsOn$default(option, profile.enabled, <default>, false, 6, null) becomes (option, profile.enabled, <default>, true, 2, null): hidden instead.
+    So the editor and all colors of e.g. the Enemy crosshair cannot be used while the Enemy crosshair is switched off."""
+    pool = _class_pool(data)
+    enabled = _methodref(pool, _XH_PROFILE, b"getEnabled")
+    depends = _methodref(pool, *_XH_DEPENDS)
+    old = b"\xb6" + _u2(enabled) + b"\x03\x03\x10\x06\x01\xb8" + _u2(depends)   # iconst_0 iconst_0 bipush 6 aconst_null
+    new = b"\xb6" + _u2(enabled) + b"\x03\x04\x05\x00\x01\xb8" + _u2(depends)   # iconst_0 iconst_1 iconst_2 nop aconst_null
+    return _replace_exactly_once(data, old, new, "hide options of an off profile")
+
+def _crosshair_vanilla_color_always_usable(data):
+    """The vanilla crosshair's Color option was only enabled while Vanilla Blending is off. That switch is gone now (and was on by default),
+    so Color depends on "Customize Vanilla Crosshair" instead (getBlendingEnabled -> getEnabled, expected false -> true)."""
+    pool = _class_pool(data)
+    blending = _methodref(pool, _XH_VANILLA, b"getBlendingEnabled")
+    enabled = _methodref(pool, _XH_VANILLA, b"getEnabled")
+    depends = _methodref(pool, *_XH_DEPENDS)
+    old = b"\xb6" + _u2(blending) + b"\x03\x03\x07\x01\xb8" + _u2(depends)       # iconst_0 iconst_0 iconst_4 aconst_null
+    new = b"\xb6" + _u2(enabled) + b"\x04\x03\x07\x01\xb8" + _u2(depends)        # iconst_1 iconst_0 iconst_4 aconst_null
+    return _replace_exactly_once(data, old, new, "vanilla color depends on the enable switch")
+
+def _crosshair_pen_without_alpha(data):
+    """CrosshairEditorKt.PenColor(): rememberColorPickerModel(color, hasAlpha = true, ...) -> hasAlpha = false (no alpha slider, opaque pen)."""
+    pool = _class_pool(data)
+    picker = _methodref(pool, b"org/polyfrost/oneconfig/api/ui/v1/components/ColorPickerKt", b"rememberColorPickerModel-3J-VO9M")
+    old = b"\x21\x04\x2a\x10\x30\x03\xb8" + _u2(picker)    # lload_3 iconst_1 aload_0 bipush 48 iconst_0 invokestatic
+    new = b"\x21\x03\x2a\x10\x30\x03\xb8" + _u2(picker)    # lload_3 iconst_0 aload_0 bipush 48 iconst_0 invokestatic
+    return _replace_exactly_once(data, old, new, "pen color without alpha")
+
+def _orangecrosshair_patch_class(lower, raw):
+    if lower.endswith("org/polyfrost/crosshair/render/crosshairrenderer.class"):
+        return _crosshair_never_inverted(raw)
+    if lower.endswith("org/polyfrost/crosshair/config/modconfig.class"):
+        raw = _crosshair_options_hidden_while_profile_off(raw)
+        raw = _crosshair_vanilla_color_always_usable(raw)
+        # A pen color saved with some transparency would keep drawing see-through pixels: start from the default (opaque white) pen once.
+        return _replace_utf8_constants(raw, {b"pen_color": b"pen_color_opaque"})
+    if lower.endswith("org/polyfrost/crosshair/ui/crosshaireditorkt.class"):
+        return _crosshair_pen_without_alpha(raw)
+    return raw
+
 def get_json(url):
     print(f"GET JSON: {url}")
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
@@ -397,6 +507,8 @@ def patch_zip(data, display_name, badge=None, slug=None, top=True):
                         raw = _replace_utf8_constants(raw, mapping, fn)
                     if lower.endswith("vanillahud/hud/vanillahud$companion.class"):
                         raw = _vanillahud_preview_only_in_editor(raw)
+                    if slug == "polycrosshair":
+                        raw = _orangecrosshair_patch_class(lower, raw)
                 if slug == "oneconfig" and lower.startswith("org/polyfrost/oneconfig/internal/"):
                     # Menu header and theme names (OrangeClient / OrangeFrosted / OrangeGlass).
                     raw = _retarget_string_constants(raw, ONECONFIG_UI_NAMES)
