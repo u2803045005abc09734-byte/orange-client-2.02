@@ -10,8 +10,11 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashSet;
 import java.util.List;
@@ -22,6 +25,7 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 import net.minecraft.class_1011;
 import net.minecraft.class_1043;
 import net.minecraft.class_12079;
@@ -40,7 +44,24 @@ import net.minecraft.class_640;
 public final class CapeService {
     private static final String API = "https://orange-api-7kkb.onrender.com";
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(35);
+    /** The server counts a player as "using Orange Client" for 90 seconds after the last heartbeat. */
     private static final long HEARTBEAT_INTERVAL_NANOS = Duration.ofSeconds(30).toNanos();
+    /** A heartbeat that went through less than this long ago is not repeated for an extra presence lookup. */
+    private static final long HEARTBEAT_SKIP_NANOS = Duration.ofSeconds(20).toNanos();
+    /** How often the tab list is looked at to notice players who just joined. */
+    private static final long SCAN_INTERVAL_NANOS = Duration.ofSeconds(1).toNanos();
+    /** A player who newly shows up in the tab list triggers an early lookup, but never more often than this. */
+    private static final long EARLY_LOOKUP_GAP_NANOS = Duration.ofSeconds(6).toNanos();
+    /** After a failed round the next try comes after 5, 10, 20, then every 30 seconds. */
+    private static final long RETRY_FIRST_NANOS = Duration.ofSeconds(5).toNanos();
+    private static final long RETRY_MAX_NANOS = Duration.ofSeconds(30).toNanos();
+    /**
+     * The Orange server runs on a free instance that falls asleep when nobody talks to it, and waking it up takes
+     * up to a minute. While Minecraft sits in the menus it is woken (and kept awake) by a harmless request, so it is
+     * ready once a world is joined.
+     */
+    private static final long WARM_UP_INTERVAL_NANOS = Duration.ofMinutes(8).toNanos();
+    private static final long FAILURE_LOG_GAP_NANOS = Duration.ofMinutes(5).toNanos();
 
     private static final HttpClient HTTP = HttpClient.newBuilder()
         .connectTimeout(Duration.ofSeconds(15))
@@ -56,11 +77,27 @@ public final class CapeService {
     private static volatile String orangeAccessToken;
     private static volatile UUID tokenForMinecraftUuid;
     private static volatile Set<UUID> orangePlayers = Set.of();
+    /** When the next regular presence round is due (System.nanoTime() based, 0 = right away). */
     private static volatile long nextHeartbeatAt;
+    private static volatile long nextScanAt;
+    private static volatile long nextEarlyLookupAt;
+    private static volatile long nextWarmUpAt;
+    private static volatile long lastHeartbeatOkAt;
+    private static volatile int failedRounds;
+    /** The tab list players that the last round asked about. */
+    private static volatile Set<UUID> lastLookup = Set.of();
+    /** Only one presence round runs at a time, so a slow server cannot pile up requests. */
+    private static final AtomicBoolean ROUND_RUNNING = new AtomicBoolean();
+    private static volatile boolean presenceHealthy;
+    private static volatile long nextFailureLogAt;
     private static final ConcurrentHashMap<UUID, class_2960> CAPE_TEXTURES = new ConcurrentHashMap<>();
+    /** SHA-256 of the PNG behind each loaded cape texture: an unchanged cape is not decoded and uploaded again. */
+    private static final ConcurrentHashMap<UUID, byte[]> CAPE_DIGESTS = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<UUID, Long> CAPE_REFRESH_AT = new ConcurrentHashMap<>();
     private static final Set<UUID> CAPE_LOADING = ConcurrentHashMap.newKeySet();
-    private static final long CAPE_REFRESH_NANOS = Duration.ofSeconds(60).toNanos();
+    /** Your own cape is looked at often (you may just have published it), other players' capes rarely change. */
+    private static final long CAPE_REFRESH_OWN_NANOS = Duration.ofSeconds(30).toNanos();
+    private static final long CAPE_REFRESH_NANOS = Duration.ofSeconds(120).toNanos();
 
     /** Largest cape PNG file (kept in step with the Orange API, which accepts up to 16 MiB). */
     private static final int MAX_CAPE_BYTES = 16 * 1024 * 1024;
@@ -145,8 +182,17 @@ public final class CapeService {
      */
     public static void tickPresence(class_310 client) {
         if (client == null || client.field_1724 == null || client.method_1562() == null) {
+            // Menus / no world: nobody is listed, and the next world starts a fresh round right away.
             orangePlayers = Set.of();
+            lastLookup = Set.of();
             nextHeartbeatAt = 0L;
+            nextScanAt = 0L;
+            nextEarlyLookupAt = 0L;
+            failedRounds = 0;
+            presenceHealthy = false;
+            if (client != null) {
+                warmUpServer();
+            }
             return;
         }
 
@@ -159,10 +205,10 @@ public final class CapeService {
         }
 
         long now = System.nanoTime();
-        if (now < nextHeartbeatAt) {
+        if (ROUND_RUNNING.get() || !reached(now, nextScanAt)) {
             return;
         }
-        nextHeartbeatAt = now + HEARTBEAT_INTERVAL_NANOS;
+        nextScanAt = now + SCAN_INTERVAL_NANOS;
 
         class_634 networkHandler = client.method_1562();
         Collection<?> listedPlayers = networkHandler.method_31363();
@@ -179,46 +225,154 @@ public final class CapeService {
             uuids.add(ownUuid);
         }
 
-        NETWORK.execute(() -> {
-            try {
-                String token = ensureOrangeToken(minecraftToken, ownUuid);
-                sendAuthorized(token, "/v1/client/heartbeat", "POST", null, null);
-                if (uuids.isEmpty()) {
-                    orangePlayers = Set.of();
-                    return;
-                }
+        // A round is due on the regular schedule, and early when somebody new shows up in the tab list (so a
+        // player who just joined gets the badge and cape within seconds instead of after the next regular round).
+        boolean regularRoundDue = reached(now, nextHeartbeatAt);
+        boolean newPlayers = reached(now, nextEarlyLookupAt) && !lastLookup.containsAll(uuids);
+        if (!regularRoundDue && !newPlayers) {
+            return;
+        }
+        if (!ROUND_RUNNING.compareAndSet(false, true)) {
+            return;
+        }
+        nextEarlyLookupAt = now + EARLY_LOOKUP_GAP_NANOS;
+        lastLookup = Set.copyOf(uuids);
 
-                String joined = String.join(",", uuids.stream().map(UUID::toString).toList());
-                String encoded = URLEncoder.encode(joined, StandardCharsets.UTF_8);
-                HttpResponse<String> response = send(
-                    HttpRequest.newBuilder(URI.create(API + "/v1/client/presence?uuids=" + encoded))
-                        .timeout(REQUEST_TIMEOUT)
-                        .GET()
-                        .build()
-                );
-                requireSuccess(response);
-                JsonObject json = JsonParser.parseString(response.body()).getAsJsonObject();
-                JsonArray online = json.getAsJsonArray("online_uuids");
-                Set<UUID> next = new HashSet<>();
-                if (online != null) {
-                    online.forEach(value -> {
-                        try {
-                            next.add(UUID.fromString(value.getAsString()));
-                        } catch (IllegalArgumentException ignored) {
-                            // Ignore malformed entries rather than breaking the tab list.
-                        }
-                    });
-                }
-                orangePlayers = Set.copyOf(next);
-                // Fetch published capes for players currently in this server's player list.
-                for (UUID playerUuid : uuids) {
-                    ensureCapeTexture(playerUuid);
-                }
+        NETWORK.execute(() -> {
+            boolean ok = false;
+            try {
+                ok = presenceRound(minecraftToken, ownUuid, uuids);
             } catch (Exception error) {
-                // A failed heartbeat simply lets the 90-second server-side presence expire.
-                orangePlayers = Set.of();
+                // Server asleep, connection hiccup, ...: the result of the last good round stays in effect, so the
+                // badges do not vanish for a moment. The round is repeated after a short pause (see below).
+                roundFailed(error);
+            } finally {
+                long done = System.nanoTime();
+                if (ok) {
+                    failedRounds = 0;
+                    nextHeartbeatAt = done + HEARTBEAT_INTERVAL_NANOS;
+                } else {
+                    int failures = Math.min(failedRounds + 1, 8);
+                    failedRounds = failures;
+                    nextHeartbeatAt = done + Math.min(RETRY_MAX_NANOS, RETRY_FIRST_NANOS << (failures - 1));
+                }
+                ROUND_RUNNING.set(false);
             }
         });
+    }
+
+    /**
+     * One presence round, on the network thread: announces this client (heartbeat), asks which of the listed
+     * players use Orange Client too, and loads the capes of those players.
+     *
+     * @return false if the heartbeat was refused (the lookup itself still ran), so the round is repeated soon
+     * @throws Exception if the server could not be reached or the lookup failed
+     */
+    private static boolean presenceRound(String minecraftToken, UUID ownUuid, List<UUID> uuids) throws Exception {
+        String token = ensureOrangeToken(minecraftToken, ownUuid);
+
+        boolean heartbeatOk = true;
+        long sinceHeartbeat = System.nanoTime() - lastHeartbeatOkAt;
+        if (lastHeartbeatOkAt == 0L || sinceHeartbeat >= HEARTBEAT_SKIP_NANOS) {
+            HttpResponse<String> heartbeat = sendAuthorized(token, "/v1/client/heartbeat", "POST", null, null);
+            heartbeatOk = heartbeat.statusCode() >= 200 && heartbeat.statusCode() < 300;
+            if (heartbeatOk) {
+                lastHeartbeatOkAt = System.nanoTime();
+            } else {
+                roundFailed(new IOException("heartbeat answered HTTP " + heartbeat.statusCode()));
+            }
+        }
+        if (uuids.isEmpty()) {
+            return heartbeatOk;
+        }
+
+        String joined = String.join(",", uuids.stream().map(UUID::toString).toList());
+        String encoded = URLEncoder.encode(joined, StandardCharsets.UTF_8);
+        HttpResponse<String> response = send(
+            HttpRequest.newBuilder(URI.create(API + "/v1/client/presence?uuids=" + encoded))
+                .timeout(REQUEST_TIMEOUT)
+                .GET()
+                .build()
+        );
+        requireSuccess(response);
+        JsonObject json = JsonParser.parseString(response.body()).getAsJsonObject();
+        JsonArray online = json.getAsJsonArray("online_uuids");
+        Set<UUID> next = new HashSet<>();
+        if (online != null) {
+            online.forEach(value -> {
+                try {
+                    next.add(UUID.fromString(value.getAsString()));
+                } catch (IllegalArgumentException | UnsupportedOperationException | IllegalStateException ignored) {
+                    // Ignore malformed entries rather than breaking the tab list.
+                }
+            });
+        }
+        orangePlayers = Set.copyOf(next);
+
+        // Capes are only fetched for players who run Orange Client (plus your own): everybody else cannot have
+        // one, and asking the server about every player of a big server only produces "not found" answers.
+        for (UUID playerUuid : uuids) {
+            boolean own = playerUuid.equals(ownUuid);
+            if (own || next.contains(playerUuid)) {
+                ensureCapeTexture(playerUuid, own);
+            }
+        }
+
+        if (heartbeatOk) {
+            roundSucceeded(uuids.size(), next.size());
+        }
+        return heartbeatOk;
+    }
+
+    /** True once the System.nanoTime() value {@code at} has been reached (0 means "no time set", so: reached). */
+    private static boolean reached(long now, long at) {
+        return at == 0L || now - at >= 0L;
+    }
+
+    /** Wakes the sleeping Orange server while no world is open, without blocking any thread. */
+    private static void warmUpServer() {
+        long now = System.nanoTime();
+        if (!reached(now, nextWarmUpAt)) {
+            return;
+        }
+        nextWarmUpAt = now + WARM_UP_INTERVAL_NANOS;
+        try {
+            HTTP.sendAsync(
+                HttpRequest.newBuilder(URI.create(API + "/health"))
+                    .timeout(Duration.ofSeconds(75))
+                    .GET()
+                    .build(),
+                HttpResponse.BodyHandlers.discarding()
+            ).exceptionally(error -> null);
+        } catch (RuntimeException ignored) {
+            // Best effort only.
+        }
+    }
+
+    private static void roundSucceeded(int listed, int orange) {
+        if (!presenceHealthy) {
+            presenceHealthy = true;
+            System.out.println(
+                "[OrangeClient] Presence: connected, " + orange + " of " + listed + " listed players use Orange Client"
+            );
+        }
+    }
+
+    private static void roundFailed(Throwable error) {
+        presenceHealthy = false;
+        long now = System.nanoTime();
+        if (!reached(now, nextFailureLogAt)) {
+            return;
+        }
+        nextFailureLogAt = now + FAILURE_LOG_GAP_NANOS;
+        Throwable cause = error;
+        while (cause.getCause() != null && cause.getCause() != cause) {
+            cause = cause.getCause();
+        }
+        System.out.println(
+            "[OrangeClient] Presence: round failed (" + cause.getClass().getSimpleName() + ": " + cause.getMessage()
+                + "); keeping the last result and trying again shortly"
+        );
     }
 
     /**
@@ -233,13 +387,22 @@ public final class CapeService {
             return;
         }
         CAPE_REFRESH_AT.remove(playerUuid);
-        ensureCapeTexture(playerUuid);
+        ensureCapeTexture(playerUuid, true);
     }
 
-    private static void ensureCapeTexture(UUID playerUuid) {
+    private static byte[] sha256(byte[] data) {
+        try {
+            return MessageDigest.getInstance("SHA-256").digest(data);
+        } catch (NoSuchAlgorithmException error) {
+            // Every Java runtime has SHA-256; without it every download is simply treated as changed.
+            return null;
+        }
+    }
+
+    private static void ensureCapeTexture(UUID playerUuid, boolean own) {
         long now = System.nanoTime();
         Long lastCheck = CAPE_REFRESH_AT.get(playerUuid);
-        if (lastCheck != null && now - lastCheck < CAPE_REFRESH_NANOS) {
+        if (lastCheck != null && now - lastCheck < (own ? CAPE_REFRESH_OWN_NANOS : CAPE_REFRESH_NANOS)) {
             return;
         }
         if (!CAPE_LOADING.add(playerUuid)) {
@@ -260,6 +423,7 @@ public final class CapeService {
 
                 if (response.statusCode() == 404) {
                     CAPE_TEXTURES.remove(playerUuid);
+                    CAPE_DIGESTS.remove(playerUuid);
                     return;
                 }
                 if (response.statusCode() < 200 || response.statusCode() >= 300) {
@@ -268,6 +432,13 @@ public final class CapeService {
 
                 byte[] png = response.body();
                 if (png == null || png.length == 0 || png.length > MAX_CAPE_BYTES) {
+                    return;
+                }
+
+                // Same PNG as the texture that is already loaded: nothing to decode or upload again.
+                byte[] digest = sha256(png);
+                byte[] known = CAPE_DIGESTS.get(playerUuid);
+                if (digest != null && known != null && Arrays.equals(digest, known) && CAPE_TEXTURES.containsKey(playerUuid)) {
                     return;
                 }
 
@@ -291,6 +462,9 @@ public final class CapeService {
                         texture = new class_1043(() -> "Orange cape " + playerUuid, image);
                         client.method_1531().method_4616(textureId, texture);
                         CAPE_TEXTURES.put(playerUuid, textureId);
+                        if (digest != null) {
+                            CAPE_DIGESTS.put(playerUuid, digest);
+                        }
                     } catch (Exception error) {
                         if (texture == null) {
                             image.close();
@@ -418,6 +592,7 @@ public final class CapeService {
                 UUID ownUuid = tokenForMinecraftUuid;
                 if (ownUuid != null) {
                     CAPE_TEXTURES.remove(ownUuid);
+                    CAPE_DIGESTS.remove(ownUuid);
                     CAPE_REFRESH_AT.remove(ownUuid);
                 }
                 return "Dein Cape wurde entfernt.";
