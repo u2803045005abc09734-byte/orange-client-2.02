@@ -34,7 +34,8 @@ public final class KeystrokesRenderer {
         class_310 mc = class_310.method_1551();
         if (mc == null || mc.field_1690 == null || mc.method_22683() == null) return;
 
-        float roundness = squareTheme() ? 0.0f : OrangeKeystrokesConfig.roundness / 100.0f;
+        boolean square = squareTheme();
+        float roundness = square ? 0.0f : OrangeKeystrokesConfig.roundness / 100.0f;
         class_327 font = mc.field_1772;
 
         Matrix3x2fStack pose = ctx.method_51448();
@@ -53,16 +54,27 @@ public final class KeystrokesRenderer {
                 smooth = false;
             }
         }
+        if (smooth && !square && !glyphsBroken) {
+            try {
+                GlyphTextures.beginFrame();
+            } catch (Throwable error) {
+                failGlyphs(error);
+            }
+        }
 
         for (KeystrokesLayout.Key key : layout.keys) {
             boolean down = binding(mc, key.id).method_1434();
             boolean drawn = false;
+            int x0 = 0;
+            int y0 = 0;
+            int pxW = 0;
+            int pxH = 0;
             if (smooth) {
                 // The exact screen pixels this key covers, so the texture maps 1:1 at any HUD or GUI scale.
-                int x0 = Math.round(originX + key.x * pxPerUnit);
-                int y0 = Math.round(originY + key.y * pxPerUnit);
-                int pxW = Math.max(1, Math.round(originX + (key.x + key.w) * pxPerUnit) - x0);
-                int pxH = Math.max(1, Math.round(originY + (key.y + key.h) * pxPerUnit) - y0);
+                x0 = Math.round(originX + key.x * pxPerUnit);
+                y0 = Math.round(originY + key.y * pxPerUnit);
+                pxW = Math.max(1, Math.round(originX + (key.x + key.w) * pxPerUnit) - x0);
+                pxH = Math.max(1, Math.round(originY + (key.y + key.h) * pxPerUnit) - y0);
                 try {
                     pose.pushMatrix();
                     try {
@@ -83,14 +95,103 @@ public final class KeystrokesRenderer {
                 drawFallback(ctx, key.x, key.y, key, Math.round(roundness * layout.size), down);
             }
             String label = key.id.length() <= 3 ? key.id : "";
-            if (!label.isEmpty()) {
-                int text = OrangeKeystrokesConfig.argb(OrangeKeystrokesConfig.textColor, 0xFFFFFFFF) | 0xFF000000;
-                net.minecraft.class_2561 styled = de.orange.client.OrangeText.ui(label);
-                int tx = key.x + (key.w - font.method_27525(styled)) / 2;
-                int ty = key.y + (key.h - 8) / 2;
-                ctx.method_51439(font, styled, tx, ty, text, false);
+            if (label.isEmpty()) {
+                continue;
+            }
+            int text = OrangeKeystrokesConfig.argb(OrangeKeystrokesConfig.textColor, 0xFFFFFFFF) | 0xFF000000;
+            boolean labelDrawn = false;
+            if (drawn && !glyphsBroken) {
+                try {
+                    pose.pushMatrix();
+                    try {
+                        pose.identity();
+                        pose.scale(1.0f / guiScale, 1.0f / guiScale);
+                        float keyEdgePx = layout.size * pxPerUnit;
+                        if (square) {
+                            drawPixelLabel(ctx, font, label, x0, y0, pxW, pxH, keyEdgePx, text);
+                        } else {
+                            drawRoundLabel(ctx, label, x0, y0, pxW, pxH, keyEdgePx, text);
+                        }
+                    } finally {
+                        pose.popMatrix();
+                    }
+                    labelDrawn = true;
+                } catch (Throwable error) {
+                    failGlyphs(error);
+                }
+            }
+            if (!labelDrawn) {
+                drawFallbackLabel(ctx, font, label, key, layout.size, text);
             }
         }
+    }
+
+    /** Height of the round letters in key edges; they shrink and grow together with the keys. */
+    private static final float CAP_RATIO = 0.34f;
+    /** Thickness of the round letters' strokes in letter heights. */
+    private static final float STROKE_RATIO = 0.18f;
+    /** Height of a capital letter of the Minecraft font, in its own pixels. */
+    private static final int PIXEL_FONT_CAP_HEIGHT = 7;
+    private static boolean glyphsBroken;
+
+    /** Round letters, centered exactly in the key (the caller has set up screen pixel units). */
+    private static void drawRoundLabel(class_332 ctx, String label, int x, int y, int pxW, int pxH,
+                                       float keyEdgePx, int color) {
+        float cap = Math.max(5.0f, CAP_RATIO * keyEdgePx);
+        float stroke = Math.max(1.4f, STROKE_RATIO * cap);
+        GlyphTextures.Word word = GlyphTextures.get(label, pxW, pxH, cap, stroke);
+        // The texture has the same parity as the key, so this is an exact center.
+        int gx = x + (pxW - word.w) / 2;
+        int gy = y + (pxH - word.h) / 2;
+        ctx.method_25293(net.minecraft.class_10799.field_56883, word.id, gx, gy, 0.0f, 0.0f,
+            word.w, word.h, word.w, word.h, word.w, word.h, color);
+    }
+
+    /**
+     * Letters in the pixelated Minecraft font for the square theme. The font is drawn at a whole number of screen
+     * pixels per font pixel, so every pixel of a letter stays a crisp square, and the size follows the key size.
+     */
+    private static void drawPixelLabel(class_332 ctx, class_327 font, String label, int x, int y, int pxW, int pxH,
+                                       float keyEdgePx, int color) {
+        net.minecraft.class_2561 text = net.minecraft.class_2561.method_43470(label);
+        int texel = Math.max(1, Math.round(CAP_RATIO * keyEdgePx / PIXEL_FONT_CAP_HEIGHT));
+        // The advance of a word includes one empty column after its last letter.
+        int visibleWidth = Math.max(1, font.method_27525(text) - 1) * texel;
+        int visibleHeight = PIXEL_FONT_CAP_HEIGHT * texel;
+        int tx = x + Math.round((pxW - visibleWidth) / 2.0f);
+        int ty = y + Math.round((pxH - visibleHeight) / 2.0f);
+        Matrix3x2fStack pose = ctx.method_51448();
+        pose.pushMatrix();
+        try {
+            pose.translate((float) tx, (float) ty);
+            pose.scale((float) texel, (float) texel);
+            ctx.method_51439(font, text, 0, 0, color, false);
+        } finally {
+            pose.popMatrix();
+        }
+    }
+
+    /** Letters in HUD units, used only if the smooth renderer is unavailable; they still follow the key size. */
+    private static void drawFallbackLabel(class_332 ctx, class_327 font, String label, KeystrokesLayout.Key key,
+                                          int keySize, int color) {
+        net.minecraft.class_2561 styled = de.orange.client.OrangeText.ui(label);
+        float scale = Math.max(0.6f, Math.min(3.0f, keySize / (float) KeystrokesLayout.BASE_SIZE));
+        float width = font.method_27525(styled) * scale;
+        float height = 8.0f * scale;
+        Matrix3x2fStack pose = ctx.method_51448();
+        pose.pushMatrix();
+        try {
+            pose.translate(key.x + (key.w - width) / 2.0f, key.y + (key.h - height) / 2.0f);
+            pose.scale(scale, scale);
+            ctx.method_51439(font, styled, 0, 0, color, false);
+        } finally {
+            pose.popMatrix();
+        }
+    }
+
+    private static void failGlyphs(Throwable error) {
+        glyphsBroken = true;
+        System.err.println("[OrangeClient] Keystrokes letters unavailable, using the simple text: " + error);
     }
 
     private static void fail(Throwable error) {
