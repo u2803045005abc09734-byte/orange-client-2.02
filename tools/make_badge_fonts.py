@@ -28,9 +28,24 @@ MAX_SCALE = 8
 NAME_TAG_SIZE = 48
 
 
+# Partly covered edge pixels of a small glyph are only a few percent to half opaque and look dark gray on the
+# dark tab list / name tag background. The alpha curve below drops the faintest ones and makes everything above
+# about half coverage fully opaque, so the badge reads as clean white; the edge in between stays smooth.
+ALPHA_LOW = 0.10
+ALPHA_HIGH = 0.55
+
+
+def whiten(alpha: Image.Image) -> Image.Image:
+    lut = []
+    for value in range(256):
+        x = min(1.0, max(0.0, (value / 255.0 - ALPHA_LOW) / (ALPHA_HIGH - ALPHA_LOW)))
+        lut.append(round(255 * x * x * (3 - 2 * x)))
+    return alpha.point(lut)
+
+
 def render(master: Image.Image, size: int) -> Image.Image:
-    """White glyph with a smooth alpha channel, area-averaged down to size x size."""
-    alpha = master.getchannel("A").resize((size, size), Image.LANCZOS)
+    """White glyph with a crisp alpha channel, area-averaged down to size x size."""
+    alpha = whiten(master.getchannel("A").resize((size, size), Image.LANCZOS))
     glyph = Image.new("RGBA", (size, size), (255, 255, 255, 0))
     glyph.putalpha(alpha)
     return glyph

@@ -86,6 +86,11 @@ public final class OrangeClient implements ClientModInitializer {
         OrangeInventoryLogoConfig.INSTANCE.preload();
         OrangeZoomConfig.INSTANCE.preload();
         OrangeFreelookConfig.INSTANCE.preload();
+        try {
+            OrangeArmorHudConfig.INSTANCE.preload();
+        } catch (Throwable error) {
+            System.err.println("[OrangeClient] Could not load the Armor HUD page: " + error);
+        }
 
         // Each HUD is registered on its own so one failing class cannot take the others down with it.
         // The registered object is a prototype: OneConfig draws copies of it.
@@ -140,6 +145,11 @@ public final class OrangeClient implements ClientModInitializer {
             OrangeItemSizeConfig.tickOpenKey(client);
             OrangeZoomConfig.tick(client.field_1755 != null);
             OrangeFreelookConfig.tick(client);
+            try {
+                OrangeArmorHudConfig.tick();
+            } catch (Throwable ignored) {
+                // Armor HUD page is optional; never let it stop the other ticks.
+            }
             int cobweb = OrangeCobwebConfig.rgb();
             if (cobweb != lastCobweb) {
                 if (lastCobweb != -1 && client.field_1769 != null && client.field_1687 != null) {
