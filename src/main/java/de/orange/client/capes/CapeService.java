@@ -52,8 +52,8 @@ public final class CapeService {
     private static final long SCAN_INTERVAL_NANOS = Duration.ofSeconds(1).toNanos();
     /** A player who newly shows up in the tab list triggers an early lookup, but never more often than this. */
     private static final long EARLY_LOOKUP_GAP_NANOS = Duration.ofSeconds(6).toNanos();
-    /** After a failed round the next try comes after 5, 10, 20, then every 30 seconds. */
-    private static final long RETRY_FIRST_NANOS = Duration.ofSeconds(5).toNanos();
+    /** After a failed round the next try comes after 3, 6, 12, 24, then every 30 seconds. */
+    private static final long RETRY_FIRST_NANOS = Duration.ofSeconds(3).toNanos();
     private static final long RETRY_MAX_NANOS = Duration.ofSeconds(30).toNanos();
     /**
      * The Orange server runs on a free instance that falls asleep when nobody talks to it, and waking it up takes
@@ -90,6 +90,8 @@ public final class CapeService {
     private static final AtomicBoolean ROUND_RUNNING = new AtomicBoolean();
     private static volatile boolean presenceHealthy;
     private static volatile long nextFailureLogAt;
+    /** One short line about the connection to the Orange server, shown by the optional "Orange Status" HUD. */
+    private static volatile String statusLine = "waiting for a world";
     private static final ConcurrentHashMap<UUID, class_2960> CAPE_TEXTURES = new ConcurrentHashMap<>();
     /** SHA-256 of the PNG behind each loaded cape texture: an unchanged cape is not decoded and uploaded again. */
     private static final ConcurrentHashMap<UUID, byte[]> CAPE_DIGESTS = new ConcurrentHashMap<>();
@@ -177,6 +179,15 @@ public final class CapeService {
     }
 
     /**
+     * What the connection to the Orange server is doing, in one short line (for the "Orange Status" HUD): whether the
+     * server answers, how many other Orange players are around, and why not if something is wrong.
+     */
+    public static String statusText() {
+        int capes = CAPE_TEXTURES.size();
+        return statusLine + (capes == 0 ? "" : " | capes loaded: " + capes);
+    }
+
+    /**
      * Called on the client tick. Network work is always performed away from
      * Minecraft's render/tick thread.
      */
@@ -190,6 +201,7 @@ public final class CapeService {
             nextEarlyLookupAt = 0L;
             failedRounds = 0;
             presenceHealthy = false;
+            statusLine = "waiting for a world";
             if (client != null) {
                 warmUpServer();
             }
@@ -201,6 +213,7 @@ public final class CapeService {
         String minecraftToken = session.method_1674();
         if (ownUuid == null || minecraftToken == null || minecraftToken.isBlank() || "0".equals(minecraftToken)) {
             orangePlayers = Set.of();
+            statusLine = "no Minecraft sign-in (offline account?)";
             return;
         }
 
@@ -237,6 +250,9 @@ public final class CapeService {
         }
         nextEarlyLookupAt = now + EARLY_LOOKUP_GAP_NANOS;
         lastLookup = Set.copyOf(uuids);
+        if (!presenceHealthy) {
+            statusLine = "connecting to the Orange server...";
+        }
 
         NETWORK.execute(() -> {
             boolean ok = false;
@@ -279,7 +295,7 @@ public final class CapeService {
             if (heartbeatOk) {
                 lastHeartbeatOkAt = System.nanoTime();
             } else {
-                roundFailed(new IOException("heartbeat answered HTTP " + heartbeat.statusCode()));
+                roundFailed(new IOException(describeError(heartbeat)));
             }
         }
         if (uuids.isEmpty()) {
@@ -319,7 +335,13 @@ public final class CapeService {
         }
 
         if (heartbeatOk) {
-            roundSucceeded(uuids.size(), next.size());
+            int others = 0;
+            for (UUID id : next) {
+                if (!id.equals(ownUuid)) {
+                    others++;
+                }
+            }
+            roundSucceeded(uuids.size(), next.size(), others);
         }
         return heartbeatOk;
     }
@@ -349,7 +371,9 @@ public final class CapeService {
         }
     }
 
-    private static void roundSucceeded(int listed, int orange) {
+    private static void roundSucceeded(int listed, int orange, int others) {
+        statusLine = "online, " + (others == 0 ? "no other Orange players here"
+            : others + (others == 1 ? " other Orange player" : " other Orange players"));
         if (!presenceHealthy) {
             presenceHealthy = true;
             System.out.println(
@@ -360,6 +384,7 @@ public final class CapeService {
 
     private static void roundFailed(Throwable error) {
         presenceHealthy = false;
+        statusLine = "problem: " + shortReason(error) + " (retrying)";
         long now = System.nanoTime();
         if (!reached(now, nextFailureLogAt)) {
             return;
@@ -721,6 +746,11 @@ public final class CapeService {
         if (response.statusCode() >= 200 && response.statusCode() < 300) {
             return;
         }
+        throw new IOException(describeError(response));
+    }
+
+    /** The server's own error text if it sent one, otherwise the HTTP status. */
+    private static String describeError(HttpResponse<String> response) {
         String message = "Orange-Server antwortet mit HTTP " + response.statusCode() + ".";
         try {
             JsonObject json = JsonParser.parseString(response.body()).getAsJsonObject();
@@ -730,7 +760,29 @@ public final class CapeService {
         } catch (RuntimeException ignored) {
             // Keep the HTTP status message for a non-JSON response.
         }
-        throw new IOException(message);
+        return message;
+    }
+
+    /** A few words that say what went wrong, for the status line. */
+    private static String shortReason(Throwable error) {
+        Throwable cause = error;
+        while (cause.getCause() != null && cause.getCause() != cause) {
+            cause = cause.getCause();
+        }
+        if (cause instanceof java.net.http.HttpTimeoutException) {
+            return "no answer yet, the free server is probably waking up";
+        }
+        if (cause instanceof java.net.ConnectException || cause instanceof java.net.UnknownHostException) {
+            return "no connection to the server";
+        }
+        String message = cause.getMessage();
+        if (message == null || message.isBlank()) {
+            if (cause instanceof java.io.IOException) {
+                return "the connection to the server was interrupted";
+            }
+            return cause.getClass().getSimpleName();
+        }
+        return message.length() > 80 ? message.substring(0, 80) + "..." : message;
     }
 
     private static RuntimeException friendly(Exception error) {

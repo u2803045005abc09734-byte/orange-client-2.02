@@ -109,6 +109,11 @@ public final class OrangeClient implements ClientModInitializer {
         } catch (Throwable error) {
             System.err.println("[OrangeClient] Could not register the Keystrokes HUD: " + error);
         }
+        try {
+            HudManager.register(new de.orange.client.hud.OrangeStatusHud());
+        } catch (Throwable error) {
+            System.err.println("[OrangeClient] Could not register the Orange Status HUD: " + error);
+        }
 
         try {
             net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.AFTER_INIT.register((client, screen, w, h) -> {
