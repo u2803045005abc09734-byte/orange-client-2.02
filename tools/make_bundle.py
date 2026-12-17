@@ -21,12 +21,12 @@ from pathlib import Path
 MC_VERSION = "1.21.11"
 USER_AGENT = "OrangeClient-bundle-builder/1.2"
 
-# Mod Menu dummy parent: groups the bundle as one OrangeClient entry.
-# Intentionally no icon key, so the parent entry has no PFP.
-MODMENU_PARENT = {
-    "id": "orange-client-bundle",
-    "name": "OrangeClient",
-}
+# Mod Menu shows exactly one entry: "OrangeClient" (the first-party core jar, or the data-only stand-in
+# on versions where the core is not built yet). Every other jar in the bundle, nested jars included
+# (OrangeConfig = the Right Shift menu, the Polyfrost mods, Fabric API, Mod Menu itself, ...), gets the
+# Mod Menu "library" badge, which Mod Menu hides by default. They have no parent entry either, so the
+# OrangeClient entry has no expandable list of sub-mods.
+MODMENU_HIDDEN_BADGE = "library"
 
 # Exact versions selected from the user's latest uploaded ZIP (Neuer Ordner (3).zip).
 # Only these listed mods are packaged; duplicate Mod Menu file entries are resolved to one JAR.
@@ -468,7 +468,26 @@ def modrinth_file(slug, requested):
     print(f"  {slug}: {version['version_number']} ({primary['filename']})")
     return get_bytes(url), version["version_number"]
 
-def patch_zip(data, display_name, badge=None, slug=None, top=True):
+def _modmenu_visibility(modmenu, visible):
+    """Edit the `custom.modmenu` object of a fabric.mod.json in place.
+
+    visible=True  -> the single OrangeClient entry: a root entry, no "library" badge.
+    visible=False -> hidden: "library" badge (Mod Menu hides those unless the player turns
+                     "show libraries" on); a parent the jar declares itself is kept.
+    """
+    badges = modmenu.get("badges")
+    badges = [b for b in badges if isinstance(b, str)] if isinstance(badges, list) else []
+    if visible:
+        badges = [b for b in badges if b != MODMENU_HIDDEN_BADGE]
+        modmenu.pop("parent", None)
+    elif MODMENU_HIDDEN_BADGE not in badges:
+        badges.append(MODMENU_HIDDEN_BADGE)
+    if badges:
+        modmenu["badges"] = badges
+    else:
+        modmenu.pop("badges", None)
+
+def patch_zip(data, display_name, badge=None, slug=None, top=True, visible=False):
     source = zipfile.ZipFile(io.BytesIO(data))
     orig_name = None
     if top and slug and slug != "oneconfig":
@@ -538,7 +557,7 @@ def patch_zip(data, display_name, badge=None, slug=None, top=True):
                     modmenu = custom.get("modmenu")
                     if not isinstance(modmenu, dict):
                         modmenu = {}
-                    modmenu["parent"] = dict(MODMENU_PARENT)
+                    _modmenu_visibility(modmenu, visible and top)
                     custom["modmenu"] = modmenu
                     meta["custom"] = custom
                     raw = (json.dumps(meta, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
@@ -674,7 +693,7 @@ def main():
 
     # First-party OrangeClient core (tab list badge, capes, OrangeGamma). The old HUD/GUI mod is not built anymore.
     core_name = "orange-client.jar"
-    core_patched = patch_zip(jar.read_bytes(), "OrangeClient", None, "orangegamma")
+    core_patched = patch_zip(jar.read_bytes(), "OrangeClient", None, "orangegamma", visible=True)
     (out_dir / core_name).write_bytes(core_patched)
     files.append({
         "path": "mods/orange-client.jar",
