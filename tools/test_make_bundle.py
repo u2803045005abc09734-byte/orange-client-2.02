@@ -5,9 +5,13 @@ Run:  python3 tools/test_make_bundle.py
 
 Nothing here needs the network or a Minecraft install: the jars are tiny synthetic ones.
 """
+import contextlib
 import importlib.util
 import io
 import json
+import shutil
+import struct
+import subprocess
 import unittest
 import zipfile
 from pathlib import Path
@@ -152,29 +156,78 @@ from unittest import mock
 
 
 class FakeModrinth:
-    """registry: {slug: {minecraft version: [(version number, type, fabric.mod.json dict), ...]}} (newest first)."""
+    """registry: {slug: {minecraft version: [(version number, type, fabric.mod.json dict[, extra]), ...]}} (newest first).
+    `extra` is merged into the Modrinth version (dependencies, loaders, ...). ids: {slug: project id}; the default
+    project id of a slug is "id-<slug>"."""
 
-    def __init__(self, registry):
+    def __init__(self, registry, ids=None, manifests=None):
         self.registry = registry
+        self.ids = ids or {}
+        self.manifests = manifests or {}   # url -> json for anything that is not Modrinth's project/version API
         self.blobs = {}
+        self.requested = []
+
+    def project_id(self, slug):
+        return self.ids.get(slug, f"id-{slug}")
+
+    def slug_of(self, ref):
+        if ref in self.registry:
+            return ref
+        return next((slug for slug in self.registry if self.project_id(slug) == ref), None)
+
+    def version_json(self, slug, mc, entry):
+        number, kind, meta = entry[:3]
+        blob_url = f"fake://{slug}/{mc}/{number}"
+        self.blobs[blob_url] = make_jar(meta)
+        version = {
+            "id": f"{slug}-{mc}-{number}",
+            "project_id": self.project_id(slug),
+            "version_number": number,
+            "version_type": kind,
+            "game_versions": [mc],
+            "loaders": ["fabric"],
+            "dependencies": [],
+            "files": [{"primary": True, "url": blob_url, "filename": f"{slug}-{number}.jar"}],
+        }
+        version.update(entry[3] if len(entry) > 3 else {})
+        return version
 
     def get_json(self, url):
+        self.requested.append(url)
+        if url in self.manifests:
+            return self.manifests[url]
         parsed = urllib.parse.urlparse(url)
-        slug = parsed.path.split("/")[3]
-        if slug not in self.registry:
-            raise urllib.error.HTTPError(url, 404, "not found", None, None)
+        parts = parsed.path.strip("/").split("/")   # v2 project <ref> [version]
         query = urllib.parse.parse_qs(parsed.query)
-        mc = json.loads(query["game_versions"][0])[0]
-        out = []
-        for number, kind, meta in self.registry[slug].get(mc, []):
-            blob_url = f"fake://{slug}/{mc}/{number}"
-            self.blobs[blob_url] = make_jar(meta)
-            out.append({
-                "version_number": number,
-                "version_type": kind,
-                "files": [{"primary": True, "url": blob_url, "filename": f"{slug}-{number}.jar"}],
-            })
-        return out
+        if parts[:2] == ["v2", "project"] and len(parts) == 4 and parts[3] == "version":
+            slug = self.slug_of(parts[2])
+            if slug is None:
+                raise urllib.error.HTTPError(url, 404, "not found", None, None)
+            wanted_mc = json.loads(query["game_versions"][0]) if "game_versions" in query else list(self.registry[slug])
+            wanted_loaders = json.loads(query["loaders"][0]) if "loaders" in query else None
+            out = []
+            for mc in wanted_mc:
+                for entry in self.registry[slug].get(mc, []):
+                    version = self.version_json(slug, mc, entry)
+                    if wanted_loaders is None or set(wanted_loaders) & set(version["loaders"]):
+                        out.append(version)
+            return out
+        if parts[:2] == ["v2", "project"] and len(parts) == 3:
+            slug = self.slug_of(parts[2])
+            if slug is None:
+                raise urllib.error.HTTPError(url, 404, "not found", None, None)
+            return {"slug": slug, "title": slug.title(), "id": self.project_id(slug)}
+        if parts[:2] == ["v2", "version"] and len(parts) == 3:
+            for slug, by_mc in self.registry.items():
+                for mc, entries in by_mc.items():
+                    for entry in entries:
+                        version = self.version_json(slug, mc, entry)
+                        if version["id"] == parts[2]:
+                            return version
+        if parts[:2] == ["v2", "version_file"]:
+            slug, mc, entry = self.pinned_files[parts[2]]
+            return self.version_json(slug, mc, entry)
+        raise urllib.error.HTTPError(url, 404, "not found", None, None)
 
     def get_bytes(self, url):
         return self.blobs[url]
@@ -330,6 +383,381 @@ class MultiVersionBuild(unittest.TestCase):
             paths = sorted(f["path"] for f in json.loads(archive.read("modrinth.index.json"))["files"])
         self.assertEqual(paths, ["mods/orange-blur.jar", "mods/orange-client.jar"])
         self.assertTrue((args.out_dir / "orange-blur.jar").is_file())
+
+
+# ---- project ids and required dependencies ----------------------------------------------------------------------------
+
+def dependency(slug, version_id=None, kind="required"):
+    return {"project_id": f"id-{slug}", "version_id": version_id, "dependency_type": kind}
+
+
+class ProjectsAndDependencies(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="bundle-test-"))
+        make_bundle._stored.clear()
+
+    def build(self, registry, mc="26.1.2", loader="fabric", ids=None, project_ids=None):
+        fake = FakeModrinth(registry, ids=ids)
+        args = fake_args(self.tmp)
+        with mock.patch.object(make_bundle, "get_json", fake.get_json), \
+                mock.patch.object(make_bundle, "get_bytes", fake.get_bytes), \
+                mock.patch.dict(make_bundle._PROJECT_IDS, project_ids or {}, clear=True), \
+                mock.patch.dict(make_bundle._PROJECT_NAMES, {}, clear=True), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            result = make_bundle.build_target(make_bundle.Target(mc, loader), args, "0.18.5")
+        self.out = out.getvalue()
+        return result, args
+
+    def paths(self, args, mc="26.1.2"):
+        with zipfile.ZipFile(args.out_dir / f"orange-client-{mc}.mrpack") as archive:
+            return sorted(f["path"] for f in json.loads(archive.read("modrinth.index.json"))["files"])
+
+    def test_a_project_published_under_another_name_is_found_by_the_id_the_pinned_build_gave(self):
+        # PolyCrosshair is "crosshair" on Modrinth; the pinned build's version file told us the project id
+        registry = {"crosshair": {"26.1.2": [("2.0.12", "release", mod("polycrosshair", ">=26"))]}}
+
+        (entry, summary), args = self.build(registry)
+        self.assertNotIn("mods/orange-crosshair.jar", self.paths(args) if entry else [])
+
+        make_bundle._stored.clear()
+        self.tmp = Path(tempfile.mkdtemp(prefix="bundle-test-"))
+        (entry, summary), args = self.build(registry, ids={"crosshair": "P1"}, project_ids={"polycrosshair": "P1"})
+        self.assertIn("mods/orange-crosshair.jar", self.paths(args))
+
+    def test_the_pinned_lookup_remembers_the_project_id(self):
+        version = {"project_id": "P1", "version_number": "2.0.11",
+                   "files": [{"primary": True, "url": "fake://crosshair", "filename": "polycrosshair-2.0.11.jar"}]}
+
+        with mock.patch.object(make_bundle, "get_json", lambda url: version), \
+                mock.patch.object(make_bundle, "get_bytes", lambda url: b"jar"), \
+                mock.patch.dict(make_bundle._PROJECT_IDS, {}, clear=True), \
+                contextlib.redirect_stdout(io.StringIO()):
+            make_bundle.modrinth_file("polycrosshair", "2.0.11", "1.21.11")
+            self.assertEqual(make_bundle._PROJECT_IDS["polycrosshair"], "P1")
+
+    def test_a_required_dependency_is_bundled_as_a_hidden_library(self):
+        needs_helper = mod("polyblur", ">=26", {"depends": {"minecraft": ">=26", "fabricloader": ">=0.15", "helper-lib": "*"}})
+        registry = {
+            "polyblur": {"26.1.2": [("2.2.11", "release", needs_helper, {"dependencies": [dependency("helper")]})]},
+            "helper": {"26.1.2": [("0.3.0", "release", mod("helper-lib", ">=26"))]},
+        }
+
+        (entry, summary), args = self.build(registry)
+
+        self.assertEqual(self.paths(args), ["mods/helper.jar", "mods/orange-blur.jar", "mods/orange-client.jar"])
+        helper = next(args.out_dir.glob("helper-26.1.2.jar"))
+        self.assertEqual(mod_json_of(helper.read_bytes())["custom"]["modmenu"]["badges"], ["library"])
+        self.assertIn("dependency helper: 0.3.0", self.out)
+
+    def test_dependencies_of_dependencies_are_followed_and_nothing_is_fetched_twice(self):
+        registry = {
+            "polyblur": {"26.1.2": [("1", "release", mod("polyblur", ">=26", {"depends": {"minecraft": ">=26", "fabricloader": ">=0.15", "lib-a": "*"}}),
+                                    {"dependencies": [dependency("liba"), dependency("liba")]})]},
+            "liba": {"26.1.2": [("1", "release", mod("lib-a", ">=26", {"depends": {"minecraft": ">=26", "fabricloader": ">=0.15", "lib-b": "*"}}),
+                                {"dependencies": [dependency("libb"), dependency("polyblur")]})]},
+            "libb": {"26.1.2": [("1", "release", mod("lib-b", ">=26"))]},
+        }
+
+        (entry, summary), args = self.build(registry)
+
+        self.assertEqual(self.paths(args), ["mods/liba.jar", "mods/libb.jar", "mods/orange-blur.jar", "mods/orange-client.jar"])
+        self.assertEqual(self.out.count("dependency liba"), 1)
+
+    def test_optional_and_incompatible_dependencies_are_not_bundled(self):
+        registry = {
+            "polyblur": {"26.1.2": [("1", "release", mod("polyblur", ">=26"),
+                                    {"dependencies": [dependency("helper", kind="optional"), dependency("other", kind="incompatible")]})]},
+            "helper": {"26.1.2": [("1", "release", mod("helper-lib", ">=26"))]},
+            "other": {"26.1.2": [("1", "release", mod("other", ">=26"))]},
+        }
+
+        (entry, summary), args = self.build(registry)
+
+        self.assertEqual(self.paths(args), ["mods/orange-blur.jar", "mods/orange-client.jar"])
+
+    def test_a_dependency_without_any_build_costs_only_the_mod_that_needs_it(self):
+        needs_helper = mod("polyblur", ">=26", {"depends": {"minecraft": ">=26", "fabricloader": ">=0.15", "helper-lib": "*"}})
+        registry = {
+            "polyblur": {"26.1.2": [("1", "release", needs_helper, {"dependencies": [dependency("helper")]})]},
+            "helper": {},
+            "polytime": {"26.1.2": [("1", "release", mod("polytime", ">=26"))]},
+        }
+
+        (entry, summary), args = self.build(registry)
+
+        self.assertEqual(self.paths(args), ["mods/orange-client.jar", "mods/orange-time.jar"])
+        self.assertIn("no build for 26.1.2", self.out)
+        self.assertIn("mods/orange-blur.jar", summary[0])
+
+    def test_a_library_that_is_only_listed_for_other_minecraft_versions_is_still_taken(self):
+        # Fabric Language Kotlin is not tied to a Minecraft version, so its newest build is used on any of them
+        kotlin = mod("fabric-language-kotlin", "*")
+        needs_kotlin = mod("polyblur", ">=26", {"depends": {"minecraft": ">=26", "fabricloader": ">=0.15", "fabric-language-kotlin": "*"}})
+        registry = {
+            "polyblur": {"26.1.2": [("1", "release", needs_kotlin, {"dependencies": [dependency("flk")]})]},
+            "flk": {"1.21.11": [("1.14.4", "release", kotlin)]},
+        }
+
+        (entry, summary), args = self.build(registry)
+
+        self.assertIn("mods/flk.jar", self.paths(args))
+        self.assertIn("mods/orange-blur.jar", self.paths(args))
+
+    def test_the_version_a_dependency_names_is_used_when_it_fits(self):
+        old = mod("helper-lib", ">=26", {"version": "0.2.0"})
+        new = mod("helper-lib", ">=26", {"version": "0.3.0"})
+        needs_helper = mod("polyblur", ">=26", {"depends": {"minecraft": ">=26", "fabricloader": ">=0.15", "helper-lib": "*"}})
+        registry = {
+            "polyblur": {"26.1.2": [("1", "release", needs_helper, {"dependencies": [dependency("helper", "helper-26.1.2-0.2.0")]})]},
+            "helper": {"26.1.2": [("0.3.0", "release", new), ("0.2.0", "release", old)]},
+        }
+
+        (entry, summary), args = self.build(registry)
+
+        helper = next(args.out_dir.glob("helper-26.1.2.jar"))
+        self.assertEqual(mod_json_of(helper.read_bytes())["version"], "0.2.0")
+
+    def test_the_pinned_bundle_does_not_resolve_dependencies(self):
+        core = self.tmp / "core-1.21.11.jar"
+        core.write_bytes(make_jar({"schemaVersion": 1, "id": "orange", "version": "1.1.2", "name": "OrangeClient"}))
+        args = fake_args(self.tmp)
+        asked = []
+
+        def pinned(slug, requested, mc):
+            asked.append(slug)
+            return make_jar(mod("polyblur", "1.21.11")), requested
+
+        with mock.patch.object(make_bundle, "MODS", {"polyblur": ("2.2.11", "mods/orange-blur.jar", "OrangeBlur")}), \
+                mock.patch.object(make_bundle, "LIBS", {}), mock.patch.object(make_bundle, "LOCAL_MODS", {}), \
+                mock.patch.object(make_bundle, "modrinth_file", pinned), \
+                mock.patch.object(make_bundle, "get_json", lambda url: self.fail(f"no lookup expected: {url}")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            make_bundle.build_target(make_bundle.Target("1.21.11", "fabric", pinned=True), args, "0.18.4", check_loader="0.20.1")
+
+        self.assertEqual(asked, ["polyblur"])
+
+    def test_the_pinned_bundle_is_checked_against_the_loader_the_launcher_runs(self):
+        # The mrpack asks for loader 0.18.4, but the launcher raises the cluster to the newest loader before it starts
+        core = self.tmp / "core-1.21.11.jar"
+        core.write_bytes(make_jar({"schemaVersion": 1, "id": "orange", "version": "1.1.2", "name": "OrangeClient"}))
+        args = fake_args(self.tmp)
+        needs_new_loader = make_jar(mod("polyblur", "1.21.11", {"depends": {"minecraft": "1.21.11", "fabricloader": ">=0.19.5"}}))
+        out = io.StringIO()
+
+        with mock.patch.object(make_bundle, "MODS", {"polyblur": ("2.2.11", "mods/orange-blur.jar", "OrangeBlur")}), \
+                mock.patch.object(make_bundle, "LIBS", {}), mock.patch.object(make_bundle, "LOCAL_MODS", {}), \
+                mock.patch.object(make_bundle, "modrinth_file", lambda slug, requested, mc: (needs_new_loader, requested)), \
+                contextlib.redirect_stdout(out):
+            make_bundle.build_target(make_bundle.Target("1.21.11", "fabric", pinned=True), args, "0.18.4", check_loader="0.20.1")
+
+        self.assertNotIn("REPORT", out.getvalue())
+        with zipfile.ZipFile(args.out_dir / "orange-client.mrpack") as archive:
+            self.assertEqual(json.loads(archive.read("modrinth.index.json"))["dependencies"]["fabric-loader"], "0.18.4")
+
+
+# ---- the loader version the launcher can resolve ----------------------------------------------------------------------
+
+FABRIC_MANIFEST = {"gameVersions": [
+    {"id": "${interfrost.gameVersion}", "stable": True, "loaders": [
+        {"id": "0.20.1", "stable": True}, {"id": "0.20.0", "stable": True}, {"id": "0.19.5", "stable": True}]},
+    {"id": "26.1.2", "stable": True, "loaders": []},
+]}
+ORNITHE_MANIFEST = {"gameVersions": [
+    {"id": "1.14.4", "stable": True, "loaders": [{"id": "0.20.1", "stable": True}]},
+    {"id": "1.8.9", "stable": True, "loaders": [{"id": "0.20.0", "stable": True}, {"id": "0.19.5", "stable": True}]},
+]}
+
+
+class LauncherLoader(unittest.TestCase):
+    def manifests(self):
+        return mock.patch.dict(make_bundle._launcher_manifests, {"fabric": FABRIC_MANIFEST, "ornithe": ORNITHE_MANIFEST}, clear=True)
+
+    def test_a_placeholder_entry_applies_to_every_minecraft_version(self):
+        with self.manifests():
+            self.assertEqual(make_bundle.launcher_loader_versions("fabric", "26.1.2"), ["0.20.1", "0.20.0", "0.19.5"])
+            self.assertEqual(make_bundle.launcher_loader_versions("fabric", "1.21.1"), ["0.20.1", "0.20.0", "0.19.5"])
+
+    def test_an_entry_of_a_concrete_version_applies_to_that_version_only(self):
+        with self.manifests():
+            self.assertEqual(make_bundle.launcher_loader_versions("ornithe", "1.8.9"), ["0.20.0", "0.19.5"])
+            self.assertEqual(make_bundle.launcher_loader_versions("ornithe", "1.14.4"), ["0.20.1"])
+            self.assertEqual(make_bundle.launcher_loader_versions("ornithe", "1.7.10"), [])
+
+    def test_fabrics_newest_loader_is_used_when_the_launcher_knows_it(self):
+        with self.manifests():
+            self.assertEqual(make_bundle.newest_loader(make_bundle.Target("26.1.2", "fabric"), "0.20.0", "0.18.4"), "0.20.0")
+
+    def test_a_loader_the_launcher_does_not_list_is_not_asked_for(self):
+        with self.manifests():
+            self.assertEqual(make_bundle.newest_loader(make_bundle.Target("26.1.2", "fabric"), "0.20.2", "0.18.4"), "0.20.1")
+            self.assertEqual(make_bundle.newest_loader(make_bundle.Target("1.8.9", "ornithe"), "0.20.1", "0.18.4"), "0.20.0")
+
+    def test_without_an_answer_from_the_launcher_manifest_fabrics_loader_is_the_best_guess(self):
+        def broken(url):
+            raise urllib.error.URLError("offline")
+
+        with mock.patch.dict(make_bundle._launcher_manifests, {}, clear=True), \
+                mock.patch.object(make_bundle, "get_json", broken), contextlib.redirect_stdout(io.StringIO()):
+            target = make_bundle.Target("26.1.2", "fabric")
+            self.assertEqual(make_bundle.newest_loader(target, "0.20.1", "0.18.4"), "0.20.1")
+            self.assertEqual(make_bundle.newest_loader(target, None, "0.18.4"), "0.18.4")
+
+
+# ---- Polyfrost's logo pictures ----------------------------------------------------------------------------------------
+
+def tiny_png(width, height):
+    import zlib
+
+    def chunk(kind, payload):
+        body = kind + payload
+        return struct.pack(">I", len(payload)) + body + struct.pack(">I", zlib.crc32(body) & 0xFFFFFFFF)
+
+    rows = b"".join(b"\x00" + b"\x40\x40\xff\xff" * width for _ in range(height))
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def jar_with(mod_json, files):
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as jar:
+        jar.writestr("fabric.mod.json", json.dumps(mod_json))
+        for name, data in files.items():
+            jar.writestr(name, data)
+    return out.getvalue()
+
+
+def read_entry(jar_bytes, name):
+    with zipfile.ZipFile(io.BytesIO(jar_bytes)) as jar:
+        return jar.read(name)
+
+
+class PolyfrostLogo(unittest.TestCase):
+    def test_which_pictures_count_as_polyfrost_logos(self):
+        for name in ("assets/oneconfig/brand/polyfrost.svg", "assets/oneconfig/polyfrost/logo.png",
+                     "assets/x/Polyfrost_icon.PNG", "assets/oneconfig/ico/polyfrost-white.svg"):
+            self.assertTrue(make_bundle._is_polyfrost_logo(name.lower()), name)
+        for name in ("assets/oneconfig/images/polyfrosted_dark.svg", "assets/oneconfig/images/polyglass_light.svg",
+                     "org/polyfrost/oneconfig/icon.png", "assets/polyfrost/lang/en_us.json",
+                     "assets/oneconfig/brand/oneconfig.svg", "assets/polyfrosted/preview.png"):
+            self.assertFalse(make_bundle._is_polyfrost_logo(name.lower()), name)
+
+    def test_the_svg_logo_is_replaced_and_everything_else_is_left_alone(self):
+        jar = jar_with({"id": "oneconfig", "name": "OneConfig"}, {
+            "assets/oneconfig/brand/polyfrost.svg": b"<svg>polyfrost blue</svg>",
+            "assets/oneconfig/images/polyfrosted_dark.svg": b"<svg>preview</svg>",
+            "assets/oneconfig/other.svg": b"<svg>other</svg>",
+        })
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            patched = make_bundle.patch_zip(jar, "OrangeConfig", None, "oneconfig", strict=False)
+
+        self.assertEqual(read_entry(patched, "assets/oneconfig/brand/polyfrost.svg"), make_bundle.orange_mark_svg("#FF7A00"))
+        self.assertIn(b"<path", read_entry(patched, "assets/oneconfig/brand/polyfrost.svg"))
+        self.assertEqual(read_entry(patched, "assets/oneconfig/other.svg"), b"<svg>other</svg>")
+        self.assertIn(b"preview", read_entry(patched, "assets/oneconfig/images/polyfrosted_dark.svg"))
+        self.assertIn("polyfrost.svg: replaced by the Orange logo", out.getvalue())
+
+    @unittest.skipUnless(shutil.which("rsvg-convert"), "rsvg-convert is needed to draw the PNG")
+    def test_a_png_logo_is_replaced_by_a_picture_of_the_same_size(self):
+        original = tiny_png(48, 32)
+        jar = jar_with({"id": "oneconfig", "name": "OneConfig"}, {"assets/oneconfig/polyfrost/logo.png": original})
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            patched = make_bundle.patch_zip(jar, "OrangeConfig", None, "oneconfig", strict=False)
+
+        logo = read_entry(patched, "assets/oneconfig/polyfrost/logo.png")
+        self.assertNotEqual(logo, original)
+        self.assertEqual(make_bundle._png_size(logo), (48, 32))
+
+    @unittest.skipUnless(shutil.which("rsvg-convert"), "rsvg-convert is needed to draw the PNG")
+    def test_the_png_logo_keeps_a_transparent_background(self):
+        import zlib
+
+        logo = make_bundle.orange_mark_png(64, 64)
+
+        self.assertEqual(make_bundle._png_size(logo), (64, 64))
+        self.assertEqual(logo[25], 6)   # colour type 6 = RGBA
+        idat = b"".join(logo[i + 8:i + 8 + n] for i, n in self._chunks(logo, b"IDAT"))
+        first_row = zlib.decompress(idat)[1:5]   # the first pixel of the first row, whatever the row filter
+        self.assertEqual(first_row[3], 0)        # the corner is transparent
+
+    @staticmethod
+    def _chunks(png, kind):
+        pos = 8
+        while pos < len(png):
+            length = struct.unpack(">I", png[pos:pos + 4])[0]
+            if png[pos + 4:pos + 8] == kind:
+                yield pos, length
+            pos += 12 + length
+
+    def test_the_svg_logo_takes_the_colour_it_is_asked_for(self):
+        self.assertIn(b'fill="#FF7A00"', make_bundle.orange_mark_svg("#FF7A00"))
+        self.assertNotIn(b'fill="#fff"', make_bundle.orange_mark_svg("#FF7A00"))
+
+    def test_a_png_that_cannot_be_read_is_left_alone(self):
+        self.assertIsNone(make_bundle._orange_logo_for("assets/polyfrost.png", b"not a png"))
+
+    def test_logos_in_nested_jars_are_replaced_too(self):
+        inner = jar_with({"id": "ui", "name": "UI"}, {"assets/oneconfig/ico/polyfrost.svg": b"<svg>old</svg>"})
+        outer = jar_with({"id": "oneconfig", "name": "OneConfig"}, {"META-INF/jars/ui.jar": inner})
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            patched = make_bundle.patch_zip(outer, "OrangeConfig", None, "oneconfig", strict=False)
+
+        nested = read_entry(patched, "META-INF/jars/ui.jar")
+        self.assertEqual(read_entry(nested, "assets/oneconfig/ico/polyfrost.svg"), make_bundle.orange_mark_svg("#FF7A00"))
+
+
+def class_with_constants(*texts):
+    """A class file that is nothing but a constant pool of Utf8 entries (enough for the reports)."""
+    pool = b"".join(b"\x01" + len(t).to_bytes(2, "big") + t for t in texts)
+    return b"\xca\xfe\xba\xbe\x00\x00\x00\x41" + (len(texts) + 1).to_bytes(2, "big") + pool
+
+
+class Reports(unittest.TestCase):
+    def test_the_picture_report_lists_logo_like_pictures_of_nested_jars(self):
+        inner = jar_with({"id": "ui", "name": "UI"}, {"assets/oneconfig/ico/polyfrost.svg": b"<svg/>", "assets/x/stone.png": tiny_png(2, 2)})
+        outer = jar_with({"id": "oneconfig", "name": "OneConfig"}, {
+            "META-INF/jars/ui.jar": inner, "assets/oneconfig/brand/logo.png": tiny_png(16, 8)})
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            make_bundle.report_pictures("mods/orange-config.jar", outer)
+
+        text = out.getvalue()
+        self.assertIn("mods/orange-config.jar!META-INF/jars/ui.jar: assets/oneconfig/ico/polyfrost.svg", text)
+        self.assertIn("assets/oneconfig/brand/logo.png [16x8]", text)
+        self.assertNotIn("stone.png", text)
+
+    def test_the_pause_screen_report_finds_the_class_and_its_picture_texts(self):
+        button = class_with_constants(b"net/minecraft/client/gui/screens/PauseScreen", b"oneconfig:textures/gui/polyfrost.png", b"unrelated")
+        other = class_with_constants(b"net/minecraft/client/gui/screens/TitleScreen", b"logo.png")
+        outer = jar_with({"id": "oneconfig", "name": "OneConfig"}, {
+            "org/polyfrost/Button.class": button, "org/polyfrost/Title.class": other,
+            "x.mixins.json": json.dumps({"client": ["PauseScreenMixin", "ChatMixin"]})})
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            make_bundle.report_pause_hooks("mods/orange-config.jar", outer)
+
+        text = out.getvalue()
+        self.assertIn("org/polyfrost/Button.class: oneconfig:textures/gui/polyfrost.png", text)
+        self.assertNotIn("Title.class", text)
+        self.assertIn("PauseScreenMixin", text)
+        self.assertNotIn("ChatMixin", text)
+
+    def test_intermediary_named_pause_screens_are_found_too(self):
+        button = class_with_constants(b"net/minecraft/class_433", b"icon.png")
+        outer = jar_with({"id": "x", "name": "X"}, {"a/B.class": button})
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            make_bundle.report_pause_hooks("mods/x.jar", outer)
+
+        self.assertIn("a/B.class: icon.png", out.getvalue())
+
+    def test_a_broken_class_does_not_stop_the_report(self):
+        outer = jar_with({"id": "x", "name": "X"}, {"a/B.class": b"\xca\xfe\xba\xbe PauseScreen but not a class"})
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            make_bundle.report_pause_hooks("mods/x.jar", outer)
 
 
 if __name__ == "__main__":

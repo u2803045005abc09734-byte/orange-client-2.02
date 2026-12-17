@@ -9,7 +9,10 @@ license files and author attributions are intentionally left intact.
 that does not apply stops the build). Every other version takes the newest build of each
 mod that Modrinth lists for it; a mod without a build for that version is left out, a
 class patch that does not apply is skipped with a warning, and bundle_check.py drops a
-mod that cannot load there (wrong Minecraft version, missing dependency).
+mod that cannot load there (wrong Minecraft version, missing dependency). The libraries the
+chosen builds declare as required are fetched too, and hidden in Mod Menu like every other jar.
+
+Polyfrost's own logo pictures (buttons, headers) are replaced by the Orange Client logo.
 
 Usage: make_bundle.py <core jar for 1.21.11> <base url> <out dir> [version id] [--cores DIR]
 DIR holds orange-client-<minecraft version>.jar for every other version whose core is built;
@@ -155,6 +158,56 @@ def orange_icon_png(slug):
     except Exception as exc:
         print(f"  (no PNG icon rendered for {slug}: {exc})")
         return None
+
+# The Orange Client logo (the orange slice) traced from assets/orange/textures/gui/orange_logo_256.png: one colour, one path.
+BRAND_DIR = Path(__file__).resolve().parent / "brand"
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+
+
+def orange_mark_svg(color="#fff"):
+    """The logo as vector artwork (128 x 128 units) in a single colour."""
+    svg = (BRAND_DIR / "orange-mark.svg").read_text(encoding="utf-8")
+    return svg.replace('fill="#fff"', f'fill="{color}"').encode("utf-8")
+
+
+def orange_mark_png(width, height, color="#FF7A00"):
+    """The logo, as large as fits, centred on a transparent width x height picture (None without rsvg-convert)."""
+    size = min(width, height)
+    markup = orange_mark_svg(color).decode("utf-8")
+    shapes = markup[markup.index(">") + 1:markup.rindex("</svg>")]
+    svg = (f'<svg width="{width}" height="{height}" viewBox="0 0 {width} {height}" xmlns="http://www.w3.org/2000/svg">'
+           f'<g transform="translate({(width - size) / 2:g} {(height - size) / 2:g}) scale({size / 128:g})">{shapes}</g></svg>')
+    try:
+        return subprocess.run(["rsvg-convert", "-w", str(width), "-h", str(height), "-f", "png"],
+                              input=svg.encode("utf-8"), capture_output=True, check=True).stdout
+    except Exception as exc:
+        print(f"  (no PNG logo rendered: {exc})")
+        return None
+
+
+def _png_size(raw):
+    if raw[:8] == _PNG_MAGIC and len(raw) >= 24:
+        return struct.unpack(">II", raw[16:24])
+    return None
+
+
+def _is_polyfrost_logo(lower):
+    """A picture named after Polyfrost (its own file name or the folder it lies in): the logo shown on buttons and
+    headers. The theme previews (polyfrosted / polyglass) are screenshots, not logos, and class paths are not pictures."""
+    if not lower.endswith((".png", ".svg")) or lower.startswith("org/polyfrost/"):
+        return False
+    parts = lower.split("/")
+    named = [part for part in parts[-2:] if "polyfrost" in part]
+    return bool(named) and not any("polyfrosted" in part or "polyglass" in part for part in parts)
+
+
+def _orange_logo_for(lower, raw):
+    """The Orange logo in the format and size of the picture it replaces, or None to leave the picture alone."""
+    if lower.endswith(".svg"):
+        return orange_mark_svg("#FF7A00")   # orange shows on dark and light buttons alike, tinted or not
+    size = _png_size(raw)
+    return orange_mark_png(*size) if size else None
+
 
 MOD_DESCRIPTION = "OrangeClient mod"
 
@@ -426,6 +479,10 @@ def sha1_of(path):
             digest.update(chunk)
     return digest.hexdigest()
 
+_PROJECT_IDS = {}     # our name for a mod -> Modrinth project id (learned from the pinned build)
+_PROJECT_NAMES = {}   # project id -> (slug, title)
+
+
 def resolve_version(slug, requested, mc=MC_VERSION):
     # Fetch the recent version list without the game-version filter: some
     # Modrinth releases have compatibility metadata split across loaders/
@@ -479,6 +536,10 @@ def modrinth_file(slug, requested, mc=MC_VERSION):
     primary = next((f for f in version["files"] if f.get("primary")), version["files"][0])
     url = primary["url"]
     print(f"  {slug}: {version['version_number']} ({primary['filename']})")
+    if version.get("project_id"):
+        # A few projects are published under another slug than the name used here (PolyCrosshair is "crosshair"):
+        # the project id of the exact build finds them for the other versions.
+        _PROJECT_IDS[slug] = version["project_id"]
     return get_bytes(url), version["version_number"]
 
 def _patch_or_skip(patch, data, strict, what):
@@ -654,6 +715,12 @@ def patch_zip(data, display_name, badge=None, slug=None, top=True, visible=False
                     if png is not None:
                         raw = png
 
+            if _is_polyfrost_logo(lower):
+                logo = _orange_logo_for(lower, raw)
+                if logo is not None:
+                    raw = logo
+                    print(f"  Polyfrost logo {name}: replaced by the Orange logo")
+
             out.writestr(info, raw)
         if top and slug:
             png = orange_icon_png(slug)
@@ -709,14 +776,47 @@ def latest_loader_version():
     return versions[0]["version"]
 
 
-def resolve_latest(slug, target, prefer_number=None):
+# The launcher resolves the loader of a cluster from its own manifest (meta.polyfrost.org) and cannot start a
+# loader version that is not listed there, so a bundle must not ask for a newer one than that manifest knows.
+LAUNCHER_META = "https://meta.polyfrost.org"
+LAUNCHER_META_FORMAT = {"fabric": 0, "ornithe": 1}   # interfrost's CURRENT_*_FORMAT_VERSION
+_PLACEHOLDER = "${interfrost.gameVersion}"
+_launcher_manifests = {}
+
+
+def launcher_loader_versions(loader, mc):
+    """Loader versions the launcher can resolve for a Minecraft version, newest first. An entry whose id is the
+    placeholder applies to every Minecraft version (Fabric lists all loaders there); other entries to their own."""
+    if loader not in _launcher_manifests:
+        _launcher_manifests[loader] = get_json(f"{LAUNCHER_META}/{loader}/v{LAUNCHER_META_FORMAT[loader]}/manifest.json")
+    ids = []
+    for entry in _launcher_manifests[loader].get("gameVersions", []):
+        if entry.get("id", "").replace(_PLACEHOLDER, mc) == mc:
+            ids += [item["id"] for item in entry.get("loaders", []) if item.get("id") and item["id"] not in ids]
+    return ids
+
+
+def newest_loader(target, fabric_latest, pinned_loader):
+    """The loader version a bundle for this target can rely on: Fabric's newest stable one when the launcher knows
+    it, else the newest the launcher knows. Without any answer the best guess is Fabric's, else the pinned one."""
+    try:
+        listed = launcher_loader_versions(target.loader, target.mc)
+    except Exception as exc:
+        print(f"  the launcher's loader manifest did not answer for {target} ({exc!r})")
+        listed = []
+    if listed:
+        return fabric_latest if fabric_latest in listed else listed[0]
+    return fabric_latest or pinned_loader
+
+
+def resolve_latest(slug, target, prefer_number=None, loaders=None, with_minecraft=True):
     """Newest release (else beta) build of a Modrinth project for the target, or None. A build with the
     same version number as the pinned one is preferred, so the same patches have the best chance to apply."""
-    query = urllib.parse.urlencode({
-        "game_versions": json.dumps([target.mc]),
-        "loaders": json.dumps(target.modrinth_loaders),
-    })
-    versions = get_json(f"https://api.modrinth.com/v2/project/{slug}/version?{query}")
+    params = {"loaders": json.dumps(loaders or target.modrinth_loaders)}
+    if with_minecraft:
+        params["game_versions"] = json.dumps([target.mc])
+    project = _PROJECT_IDS.get(slug, slug)
+    versions = get_json(f"https://api.modrinth.com/v2/project/{project}/version?{urllib.parse.urlencode(params)}")
     pool = [v for v in versions if v.get("version_type") == "release"]
     pool = pool or [v for v in versions if v.get("version_type") == "beta"]
     if prefer_number:
@@ -725,9 +825,11 @@ def resolve_latest(slug, target, prefer_number=None):
 
 
 def fetch_mod(slug, requested, target):
-    """(jar bytes, version number) for a mod on a target, or None when no build exists for it."""
+    """(jar bytes, version number, Modrinth version) for a mod on a target, or None when no build exists for it.
+    The pinned build has no Modrinth version here (its dependencies are not resolved: it is known to work)."""
     if target.pinned:
-        return modrinth_file(slug, requested, target.mc)
+        raw, number = modrinth_file(slug, requested, target.mc)
+        return raw, number, None
     try:
         version = resolve_latest(slug, target, requested)
     except urllib.error.HTTPError as error:
@@ -738,7 +840,46 @@ def fetch_mod(slug, requested, target):
         return None
     primary = next((f for f in version["files"] if f.get("primary")), version["files"][0])
     print(f"  {slug}: {version['version_number']} ({primary['filename']}, {version['version_type']})")
-    return get_bytes(primary["url"]), version["version_number"]
+    return get_bytes(primary["url"]), version["version_number"], version
+
+
+def required_dependencies(version):
+    return [d for d in version.get("dependencies", []) if d.get("dependency_type") == "required" and d.get("project_id")]
+
+
+def project_names(project_id):
+    """(slug, title) of a Modrinth project."""
+    if project_id not in _PROJECT_NAMES:
+        project = get_json(f"https://api.modrinth.com/v2/project/{project_id}")
+        _PROJECT_NAMES[project_id] = (project.get("slug") or project_id, project.get("title") or project.get("slug") or project_id)
+    return _PROJECT_NAMES[project_id]
+
+
+def dependency_version(dep, target):
+    """The build to bundle for a required dependency, or None. The version the dependency names when it fits the
+    target; else the newest build for the target's loader, then for Fabric; and last the newest one without a
+    Minecraft filter (libraries such as Fabric Language Kotlin do not care which Minecraft they run on: the
+    dependency check afterwards drops a build that does not fit)."""
+    named = None
+    if dep.get("version_id"):
+        try:
+            named = get_json(f"https://api.modrinth.com/v2/version/{dep['version_id']}")
+        except urllib.error.HTTPError:
+            named = None
+    if named and target.mc in named.get("game_versions", []) and set(named.get("loaders", [])) & set(target.modrinth_loaders + ["fabric"]):
+        return named
+    tiers = []
+    for loaders, with_minecraft in ((target.modrinth_loaders, True), (["fabric"], True), (target.modrinth_loaders, False), (["fabric"], False)):
+        if (loaders, with_minecraft) not in tiers:
+            tiers.append((loaders, with_minecraft))
+    for loaders, with_minecraft in tiers:
+        try:
+            found = resolve_latest(dep["project_id"], target, None, loaders, with_minecraft)
+        except urllib.error.HTTPError:
+            found = None
+        if found and found.get("files"):
+            return found
+    return None
 
 
 def core_stub(version):
@@ -794,6 +935,80 @@ def report_brand_text(path, data):
         print(f"  brand text left in {path}: " + " | ".join(seen[:12]))
 
 
+_PICTURES = (".png", ".svg", ".ico", ".jpg", ".jpeg", ".webp", ".gif")
+_BRANDISH_PICTURE = re.compile(r"polyfrost|oneconfig|logo|brand|icon|button|pause|sidebar|/ico/", re.I)
+
+
+def report_pictures(path, data):
+    """Log the pictures of a jar (nested jars too) whose names look like a logo, icon or button graphic, so the
+    pictures that still show a foreign brand can be found by their path."""
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        return
+    names = []
+    with archive:
+        for info in archive.infolist():
+            lower = info.filename.lower()
+            if lower.endswith(".jar"):
+                report_pictures(f"{path}!{info.filename}", archive.read(info))
+            elif lower.endswith(_PICTURES) and _BRANDISH_PICTURE.search(lower):
+                size = _png_size(archive.read(info)) if lower.endswith(".png") else None
+                names.append(f"{info.filename} [{size[0]}x{size[1]}]" if size else f"{info.filename} [{info.file_size} B]")
+    if names:
+        print(f"  pictures in {path}: " + " | ".join(names[:100]))
+
+
+_PAUSE_SCREEN = re.compile(rb"PauseScreen|GameMenuScreen|class_433$|ingame_menu|pause_menu", re.I)
+_PAUSE_PREFILTER = re.compile(rb"PauseScreen|GameMenuScreen|class_433|ingame_menu|pause_menu", re.I)
+_BUTTON_TEXT = re.compile(rb"polyfrost|oneconfig|logo|icon|button|\.png|\.svg|textures/|/ico/|brand/", re.I)
+
+
+def report_pause_hooks(path, data):
+    """Log the classes of a jar (nested jars too) that touch the pause screen (Escape menu) together with the
+    picture and button texts they mention: this is where a button with a foreign logo comes from."""
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        return
+    hooks = []
+    with archive:
+        for info in archive.infolist():
+            lower = info.filename.lower()
+            if lower.endswith(".jar"):
+                report_pause_hooks(f"{path}!{info.filename}", archive.read(info))
+            elif lower.endswith(".class"):
+                raw = archive.read(info)
+                if raw[:4] != b"\xca\xfe\xba\xbe" or not _PAUSE_PREFILTER.search(raw):
+                    continue
+                try:
+                    utf8 = [entry[1] for entry in _class_pool(raw).values() if entry[0] == 1]
+                except Exception:
+                    continue
+                if not any(_PAUSE_SCREEN.search(text) for text in utf8):
+                    continue
+                texts = []
+                for text in utf8:
+                    decoded = text.decode("utf-8", "replace")
+                    if len(text) <= 120 and _BUTTON_TEXT.search(text) and decoded not in texts:
+                        texts.append(decoded)
+                hooks.append(f"{info.filename}: " + (", ".join(texts[:25]) or "(no picture or button texts)"))
+            elif lower.endswith(".json") and "mixin" in lower:
+                try:
+                    config = json.loads(archive.read(info).decode("utf-8"))
+                except ValueError:
+                    continue
+                if isinstance(config, dict):
+                    listed = [c for key in ("client", "mixins", "server") for c in (config.get(key) or []) if isinstance(c, str)]
+                    screens = [c for c in listed if re.search(r"pause|gamemenu|titlescreen|screen", c, re.I)]
+                    if screens:
+                        hooks.append(f"{info.filename} (mixins): " + ", ".join(screens[:12]))
+    if hooks:
+        print(f"  pause screen code in {path}: " + " || ".join(hooks[:14]))
+
+
+_reported = set()   # sha1 of the jars already reported on (the same jar is used by several versions)
+
 _stored = {}   # sha1 -> asset name, across all targets: identical jars are stored once
 
 
@@ -810,13 +1025,18 @@ def store_asset(out_dir, preferred, data):
     return name, digest
 
 
-def build_target(target, args, loader_version):
+def build_target(target, args, loader_version, check_loader=None):
     """Resolve, patch, check and store every jar of one bundle and write its mrpack.
+    loader_version is the Fabric loader the mrpack asks for; the dependency check runs against check_loader
+    (the newest loader the launcher offers: it updates a OneClient cluster to that one before every launch).
     Returns (metadata entry or None, summary lines)."""
     strict = target.pinned
+    check_loader = check_loader or loader_version
     print(f"\n=== Minecraft {target.mc} ({target.loader}){' [pinned builds]' if strict else ''} ===")
-    jars = {}      # install path -> patched jar bytes
-    left_out = []  # (what, why)
+    jars = {}       # install path -> patched jar bytes
+    left_out = []   # (what, why)
+    projects = set()   # Modrinth project ids already in the bundle
+    wanted = []        # required dependencies the chosen builds declare
 
     def add(slug, requested, path, display_name, decorate):
         try:
@@ -829,7 +1049,7 @@ def build_target(target, args, loader_version):
         if got is None:
             left_out.append((slug, f"no build for Minecraft {target.mc}"))
             return
-        raw, _actual = got
+        raw, _actual, version = got
         try:
             jars[path] = patch_zip(raw, display_name, None, slug if decorate else None, strict=strict)
         except Exception as exc:  # the pinned build must work: let it stop the run
@@ -837,6 +1057,10 @@ def build_target(target, args, loader_version):
                 raise
             print(f"  {slug}: could not be patched ({exc!r}); left out")
             left_out.append((slug, f"could not be patched: {exc!r}"))
+            return
+        if version is not None:
+            projects.add(version.get("project_id"))
+            wanted.extend(required_dependencies(version))
 
     print("Mods:")
     for slug, (requested, path, display_name) in MODS.items():
@@ -852,6 +1076,33 @@ def build_target(target, args, loader_version):
             # The jar in extra/ is built for the pinned version only; other versions take the published mod.
             add(OTHER_VERSION_LOCAL_MODS.get(slug, slug), None, path, display_name, True)
 
+    # What the chosen builds declare as required and the bundle does not have yet (libraries such as the
+    # Ornithe Standard Libraries): fetched too, a few levels deep, and hidden in Mod Menu like every library.
+    for _level in range(4):
+        if strict or not wanted:
+            break
+        queue, wanted[:] = list(wanted), []
+        for dep in queue:
+            project_id = dep["project_id"]
+            if project_id in projects:
+                continue
+            projects.add(project_id)
+            try:
+                slug, title = project_names(project_id)
+                version = dependency_version(dep, target)
+                if version is None:
+                    print(f"  dependency {slug}: no build for {target.mc}; left out")
+                    continue
+                primary = next((f for f in version["files"] if f.get("primary")), version["files"][0])
+                path = f"mods/{slug}.jar"
+                if path in jars:
+                    path = f"mods/{slug}-{project_id}.jar"
+                print(f"  dependency {slug}: {version['version_number']} ({primary['filename']})")
+                jars[path] = patch_zip(get_bytes(primary["url"]), title, None, None, strict=False)
+                wanted.extend(required_dependencies(version))
+            except Exception as exc:  # a library that cannot be had only costs the mods that need it
+                print(f"  dependency {project_id}: could not be added ({exc!r})")
+
     # The first-party core: the built jar when there is one for this version, else the data-only entry.
     core_jar = Path(args.jar) if strict else (args.cores / f"orange-client-{target.mc}.jar" if args.cores else None)
     stub = patch_zip(core_stub(args.core_version), "OrangeClient", None, "orangegamma", visible=True, strict=strict)
@@ -862,12 +1113,12 @@ def build_target(target, args, loader_version):
 
     # Which jars can load together on this version? The pinned bundle is only reported on (it is known to
     # work), every other version drops what cannot load.
-    kept, dropped = bundle_check.check_set(jars, target.mc, loader_version)
+    kept, dropped = bundle_check.check_set(jars, target.mc, check_loader)
     if real_core and CORE_PATH in dropped and not strict:
         print(f"  the built core does not fit this bundle ({'; '.join(dropped[CORE_PATH])}); using the stand-in entry")
         real_core = False
         jars[CORE_PATH] = stub
-        kept, dropped = bundle_check.check_set(jars, target.mc, loader_version)
+        kept, dropped = bundle_check.check_set(jars, target.mc, check_loader)
     for path, reasons in sorted(dropped.items()):
         print(f"  {'REPORT' if strict else 'LEFT OUT'} {path}: {'; '.join(reasons)}")
         if not strict:
@@ -875,12 +1126,10 @@ def build_target(target, args, loader_version):
     if strict:
         kept = list(jars)
 
-    visible = []
-    for path in kept:
-        mods = bundle_check.read_mods(jars[path])
-        if mods and bundle_check.is_visible_in_mod_menu(mods[0]["meta"]):
-            visible.append(path)
-    if visible != [CORE_PATH]:
+    # Mod Menu lists every mod it finds, jars nested in other jars included
+    visible = [f"{path} ({mod['meta'].get('id')})" for path in kept for mod in bundle_check.read_mods(jars[path])
+               if bundle_check.is_visible_in_mod_menu(mod["meta"])]
+    if visible != [f"{CORE_PATH} (orange)"]:
         raise SystemExit(f"{target}: Mod Menu would list {visible}, expected only {CORE_PATH}")
 
     real_jars = [p for p in kept if p != CORE_PATH]
@@ -888,9 +1137,15 @@ def build_target(target, args, loader_version):
         print(f"  nothing available for {target.mc}: no bundle")
         return None, [f"{target.mc} ({target.loader}): no bundle, nothing was available"]
 
-    if not strict:
-        for path in sorted(kept):
+    for path in sorted(kept):
+        digest = hashlib.sha1(jars[path]).hexdigest()
+        if digest in _reported:
+            continue
+        _reported.add(digest)
+        if not strict:
             report_brand_text(path, jars[path])
+        report_pictures(path, jars[path])
+        report_pause_hooks(path, jars[path])
 
     files = []
     for path in sorted(kept):
@@ -961,18 +1216,23 @@ def main():
 
     pinned_loader = read_property("loader_version")
     try:
-        latest_loader = latest_loader_version()
+        fabric_latest = latest_loader_version()
     except Exception as exc:
-        print(f"Fabric meta did not answer ({exc!r}); the pinned loader {pinned_loader} is used for every version")
-        latest_loader = pinned_loader
-    print(f"Fabric loader: pinned bundle {pinned_loader}, other versions {latest_loader}")
+        print(f"Fabric meta did not answer ({exc!r})")
+        fabric_latest = None
+    print(f"Fabric loader: pinned bundle {pinned_loader}, newest stable {fabric_latest}")
 
     versions = {}
     summaries = []
     for target in TARGETS:
-        loader_version = pinned_loader if target.pinned else latest_loader
+        # The launcher raises a OneClient cluster to the newest loader before every launch, so that is the loader the
+        # mods get checked against. The pinned bundle keeps asking for its old floor, every other bundle asks for the
+        # newest loader the launcher can find (it refuses one its manifest does not list).
+        newest = newest_loader(target, fabric_latest, pinned_loader)
+        loader_version = pinned_loader if target.pinned else newest
+        print(f"{target}: loader {loader_version} in the bundle, mods checked against {newest}")
         try:
-            entry, summary = build_target(target, args, loader_version)
+            entry, summary = build_target(target, args, loader_version, check_loader=newest)
         except SystemExit:
             raise
         except Exception as exc:

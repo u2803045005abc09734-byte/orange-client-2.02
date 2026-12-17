@@ -65,15 +65,17 @@ def main():
                         errors.append(f"{label}: {item['path']}: size differs from the index")
                     jars[item["path"]] = data
 
+                # Mod Menu lists every mod it finds, jars nested in other jars included
                 visible = []
                 for path, data in jars.items():
                     mods = bundle_check.read_mods(data)
                     if not mods:
                         errors.append(f"{label}: {path} is not a Fabric mod")
-                    elif bundle_check.is_visible_in_mod_menu(mods[0]["meta"]):
-                        visible.append(path)
-                if visible != [CORE_PATH]:
-                    errors.append(f"{label}: Mod Menu would list {visible}, expected only [{CORE_PATH!r}]")
+                    for mod in mods:
+                        if bundle_check.is_visible_in_mod_menu(mod["meta"]):
+                            visible.append(f"{path} ({mod['meta'].get('id')})")
+                if visible != [f"{CORE_PATH} (orange)"]:
+                    errors.append(f"{label}: Mod Menu would list {visible}, expected only [{CORE_PATH} (orange)]")
 
                 _, dropped = bundle_check.check_set(jars, mc, loader_version)
                 for path, reasons in dropped.items():

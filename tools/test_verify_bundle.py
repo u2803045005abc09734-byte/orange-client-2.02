@@ -166,6 +166,29 @@ class VerifyBundle(unittest.TestCase):
         self.assertIsNotNone(stop)
         self.assertIn("Mod Menu would list", out)
 
+    def test_a_visible_mod_nested_in_another_jar_stops_the_publish(self):
+        # Mod Menu also lists mods that travel inside another mod's jar
+        outer = make_jar({"schemaVersion": 1, "id": "outer", "version": "1", "name": "Outer",
+                          "custom": {"modmenu": {"badges": ["library"]}}},
+                         nested={"META-INF/jars/inner.jar": {"schemaVersion": 1, "id": "inner", "version": "1", "name": "Inner"}})
+        asset = self.dist / "outer-26.1.2.jar"
+        asset.write_bytes(outer)
+
+        def add(index):
+            index["files"].append({
+                "path": "mods/outer.jar",
+                "hashes": {"sha1": hashlib.sha1(outer).hexdigest()},
+                "downloads": ["https://example.invalid/bundle/outer-26.1.2.jar"],
+                "fileSize": len(outer),
+            })
+
+        rewrite_mrpack(self.dist, "orange-client-26.1.2.mrpack", add)
+
+        stop, out = self.run_verify()
+
+        self.assertIsNotNone(stop)
+        self.assertIn("mods/outer.jar (inner)", out)
+
     def test_a_bundle_without_the_orange_entry_stops_the_publish(self):
         rewrite_mrpack(self.dist, "orange-client-26.1.2.mrpack",
                        lambda index: index.update(files=[f for f in index["files"] if f["path"] != "mods/orange-client.jar"]))
