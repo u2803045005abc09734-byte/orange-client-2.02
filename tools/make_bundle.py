@@ -1,9 +1,19 @@
 #!/usr/bin/env python3
-"""Build the Orange Client launcher bundle with the requested 1.21.11 mod set.
+"""Build the Orange Client launcher bundles: one per Minecraft version the launcher offers.
 
 The upstream jars are resolved from Modrinth, then their user-visible branding is
 patched before they are published as release assets. Internal package/class names,
 license files and author attributions are intentionally left intact.
+
+1.21.11 is "pinned": the exact mod builds the project chose, patched strictly (a patch
+that does not apply stops the build). Every other version takes the newest build of each
+mod that Modrinth lists for it; a mod without a build for that version is left out, a
+class patch that does not apply is skipped with a warning, and bundle_check.py drops a
+mod that cannot load there (wrong Minecraft version, missing dependency).
+
+Usage: make_bundle.py <core jar for 1.21.11> <base url> <out dir> [version id] [--cores DIR]
+DIR holds orange-client-<minecraft version>.jar for every other version whose core is built;
+a version without one gets a data-only OrangeClient entry for Mod Menu instead.
 """
 import hashlib
 import io
@@ -18,7 +28,10 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-MC_VERSION = "1.21.11"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bundle_check  # noqa: E402
+
+MC_VERSION = "1.21.11"  # the pinned version; its jars come from the exact files listed below
 USER_AGENT = "OrangeClient-bundle-builder/1.2"
 
 # Mod Menu shows exactly one entry: "OrangeClient" (the first-party core jar, or the data-only stand-in
@@ -413,7 +426,7 @@ def sha1_of(path):
             digest.update(chunk)
     return digest.hexdigest()
 
-def resolve_version(slug, requested):
+def resolve_version(slug, requested, mc=MC_VERSION):
     # Fetch the recent version list without the game-version filter: some
     # Modrinth releases have compatibility metadata split across loaders/
     # game_versions and can be missed by the filtered endpoint.
@@ -437,21 +450,21 @@ def resolve_version(slug, requested):
             raise LookupError(f"no {slug} version {requested} on Modrinth")
         compatible = [
             v for v in exact
-            if MC_VERSION in v.get("game_versions", [])
+            if mc in v.get("game_versions", [])
             and "fabric" in v.get("loaders", [])
         ]
         pool = compatible or exact
     else:
         pool = [
             v for v in pool
-            if MC_VERSION in v.get("game_versions", [])
+            if mc in v.get("game_versions", [])
             and "fabric" in v.get("loaders", [])
         ]
     if not pool:
-        raise LookupError(f"no compatible {slug} version {requested or 'latest'} for {MC_VERSION}")
+        raise LookupError(f"no compatible {slug} version {requested or 'latest'} for {mc}")
     return pool[0]
 
-def modrinth_file(slug, requested):
+def modrinth_file(slug, requested, mc=MC_VERSION):
     if slug in VERSION_IDS:
         version = get_json(f"https://api.modrinth.com/v2/project/{slug}/version/{VERSION_IDS[slug]}")
     elif slug in EXACT_SHA1:
@@ -460,13 +473,25 @@ def modrinth_file(slug, requested):
         except urllib.error.HTTPError as error:
             # The exact file hash is not known to Modrinth: fall back to the requested version number.
             print(f"  {slug}: hash lookup failed ({error.code}), resolving version {requested}")
-            version = resolve_version(slug, requested)
+            version = resolve_version(slug, requested, mc)
     else:
-        version = resolve_version(slug, requested)
+        version = resolve_version(slug, requested, mc)
     primary = next((f for f in version["files"] if f.get("primary")), version["files"][0])
     url = primary["url"]
     print(f"  {slug}: {version['version_number']} ({primary['filename']})")
     return get_bytes(url), version["version_number"]
+
+def _patch_or_skip(patch, data, strict, what):
+    """Run a byte-level class patch. The pinned build must apply it (the build stops otherwise); for a
+    version without pinned builds the class can look different, so the patch is skipped with a warning."""
+    try:
+        return patch(data)
+    except SystemExit as exc:
+        if strict:
+            raise
+        print(f"  WARNING: patch skipped for {what}: {exc}")
+        return data
+
 
 def _modmenu_visibility(modmenu, visible):
     """Edit the `custom.modmenu` object of a fabric.mod.json in place.
@@ -487,7 +512,7 @@ def _modmenu_visibility(modmenu, visible):
     else:
         modmenu.pop("badges", None)
 
-def patch_zip(data, display_name, badge=None, slug=None, top=True, visible=False):
+def patch_zip(data, display_name, badge=None, slug=None, top=True, visible=False, strict=True):
     source = zipfile.ZipFile(io.BytesIO(data))
     orig_name = None
     if top and slug and slug != "oneconfig":
@@ -504,7 +529,7 @@ def patch_zip(data, display_name, badge=None, slug=None, top=True, visible=False
 
             if lower.endswith(".jar"):
                 try:
-                    raw = patch_zip(raw, display_name, badge, slug, False)
+                    raw = patch_zip(raw, display_name, badge, slug, False, False, strict)
                 except zipfile.BadZipFile:
                     pass
             elif lower.endswith(".class"):
@@ -525,9 +550,9 @@ def patch_zip(data, display_name, badge=None, slug=None, top=True, visible=False
                     if mapping or fn:
                         raw = _replace_utf8_constants(raw, mapping, fn)
                     if lower.endswith("vanillahud/hud/vanillahud$companion.class"):
-                        raw = _vanillahud_preview_only_in_editor(raw)
+                        raw = _patch_or_skip(_vanillahud_preview_only_in_editor, raw, strict, lower)
                     if slug == "polycrosshair":
-                        raw = _orangecrosshair_patch_class(lower, raw)
+                        raw = _patch_or_skip(lambda data: _orangecrosshair_patch_class(lower, data), raw, strict, lower)
                 if slug == "oneconfig" and lower.startswith("org/polyfrost/oneconfig/internal/"):
                     # Menu header and theme names (OrangeClient / OrangeFrosted / OrangeGlass).
                     raw = _retarget_string_constants(raw, ONECONFIG_UI_NAMES)
@@ -642,96 +667,333 @@ def read_property(name):
             return line.split("=", 1)[1].strip()
     raise SystemExit(f"gradle.properties has no {name}")
 
-def add_external(files, out_dir, base_url, slug, requested, path, display_name, badge=None, decorate=True):
-    raw, actual = modrinth_file(slug, requested)
-    patched = patch_zip(raw, display_name, badge, slug if decorate else None)
-    filename = Path(path).name
-    target = out_dir / filename
-    target.write_bytes(patched)
-    files.append({
-        "path": path,
-        "hashes": {"sha1": hashlib.sha1(patched).hexdigest()},
-        "downloads": [f"{base_url}/{filename}"],
-        "fileSize": len(patched),
-        "enabled": True,
-        "hidden": False,
-    })
-    return actual
+# ---- targets ------------------------------------------------------------------------------------------------------------
 
-def main():
-    if len(sys.argv) < 4:
-        raise SystemExit(__doc__)
-    jar = Path(sys.argv[1])
-    base_url = sys.argv[2].rstrip("/")
-    out_dir = Path(sys.argv[3])
-    version_id = sys.argv[4] if len(sys.argv) > 4 else read_property("mod_version")
-    out_dir.mkdir(parents=True, exist_ok=True)
+class Target:
+    """One Minecraft version + loader the launcher offers (Polyfrost's version list, as the launcher shows it)."""
+
+    def __init__(self, mc, loader, pinned=False):
+        self.mc = mc
+        self.loader = loader
+        self.pinned = pinned
+        # Ornithe (1.8.9) takes mods published for Ornithe; Fabric versions take Fabric mods.
+        self.modrinth_loaders = ["ornithe"] if loader == "ornithe" else ["fabric"]
+
+    def mrpack_name(self):
+        # The pinned bundle keeps its old file name so launchers that already know it are not confused.
+        return "orange-client.mrpack" if self.pinned else f"orange-client-{self.mc}.mrpack"
+
+    def __repr__(self):
+        return f"{self.mc}/{self.loader}"
+
+
+TARGETS = [
+    Target("1.21.11", "fabric", pinned=True),
+    Target("1.21.1", "fabric"),
+    Target("26.1.2", "fabric"),
+    Target("26.2", "fabric"),
+    Target("26.3", "fabric"),
+    Target("26.4", "fabric"),
+    Target("1.8.9", "ornithe"),
+]
+
+CORE_PATH = "mods/orange-client.jar"
+FABRIC_LOADER_META = "https://meta.fabricmc.net/v2/versions/loader"
+
+
+def latest_loader_version():
+    versions = get_json(FABRIC_LOADER_META)
+    for entry in versions:
+        if entry.get("stable"):
+            return entry["version"]
+    return versions[0]["version"]
+
+
+def resolve_latest(slug, target, prefer_number=None):
+    """Newest release (else beta) build of a Modrinth project for the target, or None. A build with the
+    same version number as the pinned one is preferred, so the same patches have the best chance to apply."""
+    query = urllib.parse.urlencode({
+        "game_versions": json.dumps([target.mc]),
+        "loaders": json.dumps(target.modrinth_loaders),
+    })
+    versions = get_json(f"https://api.modrinth.com/v2/project/{slug}/version?{query}")
+    pool = [v for v in versions if v.get("version_type") == "release"]
+    pool = pool or [v for v in versions if v.get("version_type") == "beta"]
+    if prefer_number:
+        pool = [v for v in pool if v.get("version_number") == prefer_number] or pool
+    return pool[0] if pool else None
+
+
+def fetch_mod(slug, requested, target):
+    """(jar bytes, version number) for a mod on a target, or None when no build exists for it."""
+    if target.pinned:
+        return modrinth_file(slug, requested, target.mc)
+    try:
+        version = resolve_latest(slug, target, requested)
+    except urllib.error.HTTPError as error:
+        print(f"  {slug}: Modrinth answered {error.code}; left out")
+        return None
+    if version is None or not version.get("files"):
+        print(f"  {slug}: no build for {target.mc}; left out")
+        return None
+    primary = next((f for f in version["files"] if f.get("primary")), version["files"][0])
+    print(f"  {slug}: {version['version_number']} ({primary['filename']}, {version['version_type']})")
+    return get_bytes(primary["url"]), version["version_number"]
+
+
+def core_stub(version):
+    """OrangeClient's Mod Menu entry for a version whose first-party core is not built: no code, only the
+    mod metadata (same id as the real core, so the real jar later replaces it without a trace)."""
+    meta = {
+        "schemaVersion": 1,
+        "id": "orange",
+        "version": version,
+        "name": "OrangeClient",
+        "environment": "client",
+        "license": "MIT",
+        "depends": {"fabricloader": "*", "minecraft": "*"},
+    }
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("fabric.mod.json", json.dumps(meta, indent=2))
+    return out.getvalue()
+
+
+_UI_BRAND = re.compile(rb"OneConfig|OneClient|Polyfrost|PolyPlus|Wyvest", re.I)
+
+
+def report_brand_text(path, data):
+    """Log, for a jar of a version that has no pinned build, text that mentions the old brands and looks like
+    something a player reads (not a package path or a descriptor), so the branding patches can be extended."""
+    seen = []
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        return
+    with archive:
+        for name in archive.namelist():
+            raw = archive.read(name)
+            if name.lower().endswith(".jar"):
+                report_brand_text(f"{path}!{name}", raw)
+            elif name.lower().endswith(".class") and raw[:4] == b"\xca\xfe\xba\xbe":
+                try:
+                    pool = _class_pool(raw)
+                except Exception:
+                    continue
+                for entry in pool.values():
+                    if entry[0] == 1 and _UI_BRAND.search(entry[1]):
+                        text = entry[1]
+                        if 3 <= len(text) <= 100 and not re.search(rb"[/;()<>\[\]$:=]", text):
+                            decoded = text.decode("utf-8", "replace")
+                            if decoded not in seen:
+                                seen.append(decoded)
+            elif name.lower().endswith((".lang", ".json")) and "mixin" not in name.lower() and _UI_BRAND.search(raw):
+                if name not in seen:
+                    seen.append(f"[file] {name}")
+    if seen:
+        print(f"  brand text left in {path}: " + " | ".join(seen[:12]))
+
+
+_stored = {}   # sha1 -> asset name, across all targets: identical jars are stored once
+
+
+def store_asset(out_dir, preferred, data):
+    """Write `data` into out_dir and return (asset name, sha1). Bytes already stored under another name are reused."""
+    digest = hashlib.sha1(data).hexdigest()
+    if digest in _stored:
+        return _stored[digest], digest
+    name = preferred
+    if (out_dir / name).exists():
+        name = f"{Path(preferred).stem}-{digest[:8]}{Path(preferred).suffix}"
+    (out_dir / name).write_bytes(data)
+    _stored[digest] = name
+    return name, digest
+
+
+def build_target(target, args, loader_version):
+    """Resolve, patch, check and store every jar of one bundle and write its mrpack.
+    Returns (metadata entry or None, summary lines)."""
+    strict = target.pinned
+    print(f"\n=== Minecraft {target.mc} ({target.loader}){' [pinned builds]' if strict else ''} ===")
+    jars = {}      # install path -> patched jar bytes
+    left_out = []  # (what, why)
+
+    def add(slug, requested, path, display_name, decorate):
+        try:
+            got = fetch_mod(slug, requested, target)
+        except Exception as exc:  # network trouble on one mod must not lose a whole version
+            if strict:
+                raise
+            print(f"  {slug}: could not be fetched ({exc!r}); left out")
+            got = None
+        if got is None:
+            left_out.append((slug, f"no build for Minecraft {target.mc}"))
+            return
+        raw, _actual = got
+        try:
+            jars[path] = patch_zip(raw, display_name, None, slug if decorate else None, strict=strict)
+        except Exception as exc:  # the pinned build must work: let it stop the run
+            if strict:
+                raise
+            print(f"  {slug}: could not be patched ({exc!r}); left out")
+            left_out.append((slug, f"could not be patched: {exc!r}"))
+
+    print("Mods:")
+    for slug, (requested, path, display_name) in MODS.items():
+        add(slug, requested, path, display_name, True)
+    print("Libraries:")
+    for slug, (requested, path, display_name) in LIBS.items():
+        add(slug, requested, path, display_name, False)
+    print("Local mods:")
+    for slug, (source, path, display_name) in LOCAL_MODS.items():
+        if strict:
+            jars[path] = patch_zip(Path(source).read_bytes(), display_name, None, slug, strict=strict)
+        else:
+            # The jar in extra/ is built for the pinned version only; other versions take the published mod.
+            add(OTHER_VERSION_LOCAL_MODS.get(slug, slug), None, path, display_name, True)
+
+    # The first-party core: the built jar when there is one for this version, else the data-only entry.
+    core_jar = Path(args.jar) if strict else (args.cores / f"orange-client-{target.mc}.jar" if args.cores else None)
+    stub = patch_zip(core_stub(args.core_version), "OrangeClient", None, "orangegamma", visible=True, strict=strict)
+    real_core = bool(core_jar and core_jar.is_file())
+    jars[CORE_PATH] = (
+        patch_zip(core_jar.read_bytes(), "OrangeClient", None, "orangegamma", visible=True, strict=strict)
+        if real_core else stub)
+
+    # Which jars can load together on this version? The pinned bundle is only reported on (it is known to
+    # work), every other version drops what cannot load.
+    kept, dropped = bundle_check.check_set(jars, target.mc, loader_version)
+    if real_core and CORE_PATH in dropped and not strict:
+        print(f"  the built core does not fit this bundle ({'; '.join(dropped[CORE_PATH])}); using the stand-in entry")
+        real_core = False
+        jars[CORE_PATH] = stub
+        kept, dropped = bundle_check.check_set(jars, target.mc, loader_version)
+    for path, reasons in sorted(dropped.items()):
+        print(f"  {'REPORT' if strict else 'LEFT OUT'} {path}: {'; '.join(reasons)}")
+        if not strict:
+            left_out.append((path, "; ".join(reasons)))
+    if strict:
+        kept = list(jars)
+
+    visible = []
+    for path in kept:
+        mods = bundle_check.read_mods(jars[path])
+        if mods and bundle_check.is_visible_in_mod_menu(mods[0]["meta"]):
+            visible.append(path)
+    if visible != [CORE_PATH]:
+        raise SystemExit(f"{target}: Mod Menu would list {visible}, expected only {CORE_PATH}")
+
+    real_jars = [p for p in kept if p != CORE_PATH]
+    if not strict and not real_jars:
+        print(f"  nothing available for {target.mc}: no bundle")
+        return None, [f"{target.mc} ({target.loader}): no bundle, nothing was available"]
+
+    if not strict:
+        for path in sorted(kept):
+            report_brand_text(path, jars[path])
 
     files = []
-    versions = {}
-    print("Resolving and patching requested OrangeClient mods...")
-    for slug, (requested, path, display_name) in MODS.items():
-        versions[slug] = add_external(files, out_dir, base_url, slug, requested, path, display_name, None)
-
-    print("Resolving required libraries...")
-    for slug, (requested, path, display_name) in LIBS.items():
-        versions[slug] = add_external(files, out_dir, base_url, slug, requested, path, display_name, None, False)
-
-    print("Adding bundled local mods...")
-    for slug, (source, path, display_name) in LOCAL_MODS.items():
-        patched = patch_zip(Path(source).read_bytes(), display_name, None, slug)
-        filename = Path(path).name
-        (out_dir / filename).write_bytes(patched)
+    for path in sorted(kept):
+        stem = Path(path).stem
+        preferred = Path(path).name if strict else f"{stem}-{target.mc}.jar"
+        asset, digest = store_asset(args.out_dir, preferred, jars[path])
         files.append({
             "path": path,
-            "hashes": {"sha1": hashlib.sha1(patched).hexdigest()},
-            "downloads": [f"{base_url}/{filename}"],
-            "fileSize": len(patched),
+            "hashes": {"sha1": digest},
+            "downloads": [f"{args.base_url}/{asset}"],
+            "fileSize": len(jars[path]),
             "enabled": True,
             "hidden": False,
         })
 
-    # First-party OrangeClient core (tab list badge, capes, OrangeGamma). The old HUD/GUI mod is not built anymore.
-    core_name = "orange-client.jar"
-    core_patched = patch_zip(jar.read_bytes(), "OrangeClient", None, "orangegamma", visible=True)
-    (out_dir / core_name).write_bytes(core_patched)
-    files.append({
-        "path": "mods/orange-client.jar",
-        "hashes": {"sha1": hashlib.sha1(core_patched).hexdigest()},
-        "downloads": [f"{base_url}/{core_name}"],
-        "fileSize": len(core_patched),
-        "enabled": True,
-        "hidden": False,
-    })
-
     index = {
         "formatVersion": 1,
         "game": "minecraft",
-        "versionId": version_id,
+        "versionId": args.version_id,
         "name": "Orange Client",
         "summary": "Orange Client with the requested PvP, HUD, visual and performance mods.",
         "category": "Orange Client",
         "enabled": True,
         "dependencies": {
-            "minecraft": MC_VERSION,
-            "fabric-loader": read_property("loader_version"),
+            "minecraft": target.mc,
+            "fabric-loader": loader_version,
         },
         "files": files,
     }
-
-    mrpack = out_dir / "orange-client.mrpack"
+    mrpack = args.out_dir / target.mrpack_name()
     with zipfile.ZipFile(mrpack, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr("modrinth.index.json", json.dumps(index, indent=2))
 
-    metadata = {
-        "versions": {
-            MC_VERSION: {
-                "fabric": [{"path": "/orange-client.mrpack", "sha1": sha1_of(mrpack)}]
-            }
-        }
-    }
-    (out_dir / "metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
-    print(f"Wrote {mrpack}, patched mod assets and metadata for Minecraft {MC_VERSION}.")
+    entry = {"path": "/" + target.mrpack_name(), "sha1": sha1_of(mrpack)}
+    summary = [
+        f"{target.mc} ({target.loader}): {len(kept)} jars, core {'built' if real_core else 'stand-in entry only'}"
+        + (f", left out: {', '.join(name for name, _ in left_out)}" if left_out else "")
+    ]
+    return entry, summary
+
+
+# Mods that are not on Modrinth under the name used here (or whose jar only exists in extra/ for 1.21.11).
+OTHER_VERSION_LOCAL_MODS = {"armorhud": "ukus-armor-hud"}
+
+
+class Args:
+    pass
+
+
+def parse_args(argv):
+    positional = [a for a in argv if not a.startswith("--")]
+    options = dict(a[2:].split("=", 1) for a in argv if a.startswith("--") and "=" in a)
+    if len(positional) < 3:
+        raise SystemExit(__doc__)
+    args = Args()
+    args.jar = positional[0]
+    args.base_url = positional[1].rstrip("/")
+    args.out_dir = Path(positional[2])
+    args.version_id = positional[3] if len(positional) > 3 else read_property("mod_version")
+    args.cores = Path(options["cores"]) if "cores" in options else None
+    args.core_version = read_property("mod_version")
+    return args
+
+
+def main():
+    args = parse_args(sys.argv[1:])
+    args.out_dir.mkdir(parents=True, exist_ok=True)
+
+    pinned_loader = read_property("loader_version")
+    try:
+        latest_loader = latest_loader_version()
+    except Exception as exc:
+        print(f"Fabric meta did not answer ({exc!r}); the pinned loader {pinned_loader} is used for every version")
+        latest_loader = pinned_loader
+    print(f"Fabric loader: pinned bundle {pinned_loader}, other versions {latest_loader}")
+
+    versions = {}
+    summaries = []
+    for target in TARGETS:
+        loader_version = pinned_loader if target.pinned else latest_loader
+        try:
+            entry, summary = build_target(target, args, loader_version)
+        except SystemExit:
+            raise
+        except Exception as exc:
+            if target.pinned:
+                raise
+            # A version that fails to build must not hold back the others.
+            print(f"  {target}: build failed ({exc!r}); no bundle for it this time")
+            entry, summary = None, [f"{target.mc} ({target.loader}): build failed, {exc!r}"]
+        summaries += summary
+        if entry is not None:
+            versions.setdefault(target.mc, {}).setdefault(target.loader, []).append(entry)
+
+    if MC_VERSION not in versions:
+        raise SystemExit(f"the pinned bundle for {MC_VERSION} was not produced")
+
+    (args.out_dir / "metadata.json").write_text(json.dumps({"versions": versions}, indent=2), encoding="utf-8")
+    print("\n=== Summary ===")
+    for line in summaries:
+        print("  " + line)
+    print(f"Wrote bundles for: {', '.join(versions)}")
+
 
 if __name__ == "__main__":
     main()

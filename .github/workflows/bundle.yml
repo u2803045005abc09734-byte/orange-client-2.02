@@ -1,7 +1,8 @@
 name: Publish Orange Client launcher bundle
 
 # Builds the mod and publishes it as a rolling release "bundle-latest" containing the files
-# the Orange Client launcher downloads: orange-client.jar, orange-client.mrpack, metadata.json.
+# the Orange Client launcher downloads: one bundle (an .mrpack) per Minecraft version the launcher
+# offers, the mod jars they point at, and metadata.json (the catalog of the bundles).
 
 on:
   push:
@@ -66,6 +67,15 @@ jobs:
       - name: Install SVG renderer for mod icons
         run: sudo apt-get update && sudo apt-get install -y librsvg2-bin
 
+      - name: Test the bundle tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          for suite in tools/test_*.py; do
+            echo "== $suite"
+            python3 -B "$suite"
+          done
+
       - name: Build launcher bundle
         shell: bash
         run: |
@@ -74,6 +84,8 @@ jobs:
           python3 tools/make_bundle.py "${{ steps.jar.outputs.path }}" "$base" dist "$(grep '^mod_version=' gradle.properties | cut -d= -f2)+${{ github.run_number }}"
           ls -la dist
           unzip -p dist/orange-client.mrpack modrinth.index.json
+          # The gate: nothing is published unless every bundle checks out (files, hashes, one Mod Menu entry)
+          python3 tools/verify_bundle.py dist
 
       - name: Publish rolling release
         env:
@@ -84,14 +96,18 @@ jobs:
           gh release view bundle-latest >/dev/null 2>&1 || gh release create bundle-latest \
             --title "Orange Client launcher bundle" \
             --notes "Rolling release used by the Orange Client launcher. Do not delete."
-          # Remove stale assets first so no legacy/old bundle file remains on the rolling release.
-          for asset_id in $(gh api "repos/${{ github.repository }}/releases/tags/bundle-latest" --jq '.assets[].id'); do
-            gh api --method DELETE "repos/${{ github.repository }}/releases/assets/${asset_id}" >/dev/null
-          done
-          # metadata.json goes last so the catalog never points at a bundle that is not uploaded yet
-          for asset in dist/*.jar; do
+          # Upload first, delete what is stale afterwards: the catalog is never without its files for long.
+          # metadata.json goes last among the uploads so it never points at a bundle that is not uploaded yet.
+          for asset in dist/*.jar dist/*.mrpack; do
             echo "Uploading $asset"
             gh release upload bundle-latest "$asset" --clobber
           done
-          gh release upload bundle-latest dist/orange-client.mrpack --clobber
           gh release upload bundle-latest dist/metadata.json --clobber
+          # Remove assets that are not part of this build (old versions of a bundle, renamed jars)
+          ls dist > /tmp/current-assets.txt
+          gh api "repos/${{ github.repository }}/releases/tags/bundle-latest" --jq '.assets[] | "\(.id) \(.name)"' | while read -r asset_id asset_name; do
+            if ! grep -qxF "$asset_name" /tmp/current-assets.txt; then
+              echo "Removing stale asset $asset_name"
+              gh api --method DELETE "repos/${{ github.repository }}/releases/assets/${asset_id}" >/dev/null
+            fi
+          done
