@@ -180,24 +180,48 @@ def _problems_for(mods, provided, minecraft, loader_version):
 
 def check_set(jars, minecraft, loader_version=None):
     """jars: {path: bytes}. Returns (kept, dropped): kept is a list of paths that can load together,
-    dropped is {path: [reasons]} for the jars that cannot (their dependents are dropped as well)."""
+    dropped is {path: [reasons]} for the jars that cannot (their dependents are dropped as well).
+
+    Several mods with the same id are alternatives, as in Fabric Loader: the Ornithe Standard Libraries carry
+    one build of every module per Minecraft range, and only the one that fits is used. A mod id works when
+    at least one of its builds can load; a jar is dropped when one of its mods has no build that can."""
     infos = {path: read_mods(data) for path, data in jars.items()}
     kept = [path for path in jars if infos[path]]
     dropped = {path: ["not a Fabric mod (no fabric.mod.json)"] for path in jars if not infos[path]}
 
     while True:
-        provided = {}
-        for path in kept:
-            for entry in infos[path]:
+        candidates = [(path, index, entry) for path in kept for index, entry in enumerate(infos[path])]
+        valid = list(candidates)
+        problems_of = {}
+        while True:   # what a build needs may only be provided by builds that can load themselves
+            provided = {}
+            for _path, _index, entry in valid:
                 for provided_id in _provided_ids(entry["meta"]):
                     provided.setdefault(provided_id, entry["meta"].get("version"))
+            problems_of = {}
+            still = []
+            for path, index, entry in candidates:
+                problems = _problems_for([entry], provided, minecraft, loader_version)
+                if problems:
+                    problems_of[(path, index)] = problems
+                else:
+                    still.append((path, index, entry))
+            if len(still) == len(valid):
+                break
+            valid = still
+        working_ids = {entry["meta"].get("id") for _path, _index, entry in valid}
+
         newly = {}
         for path in kept:
-            problems = _problems_for(infos[path], provided, minecraft, loader_version)
-            if problems:
-                newly[path] = problems
+            reasons = []
+            for index, entry in enumerate(infos[path]):
+                if entry["meta"].get("id") in working_ids:
+                    continue
+                reasons += problems_of.get((path, index)) or [f"{entry['meta'].get('id')} cannot load"]
+            if reasons:
+                newly[path] = reasons
         if not newly:
             return kept, dropped
-        for path, problems in newly.items():
-            dropped[path] = problems
+        for path, reasons in newly.items():
+            dropped[path] = reasons
         kept = [path for path in kept if path not in newly]

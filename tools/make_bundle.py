@@ -170,13 +170,20 @@ def orange_mark_svg(color="#fff"):
     return svg.replace('fill="#fff"', f'fill="{color}"').encode("utf-8")
 
 
-def orange_mark_png(width, height, color="#FF7A00"):
-    """The logo, as large as fits, centred on a transparent width x height picture (None without rsvg-convert)."""
+def orange_mark_in_box(box, color="#FF7A00"):
+    """SVG of the logo, as large as fits, centred in a picture with the given (min x, min y, width, height):
+    a picture that is wider than high keeps its shape instead of stretching the logo."""
+    min_x, min_y, width, height = box
     size = min(width, height)
     markup = orange_mark_svg(color).decode("utf-8")
     shapes = markup[markup.index(">") + 1:markup.rindex("</svg>")]
-    svg = (f'<svg width="{width}" height="{height}" viewBox="0 0 {width} {height}" xmlns="http://www.w3.org/2000/svg">'
-           f'<g transform="translate({(width - size) / 2:g} {(height - size) / 2:g}) scale({size / 128:g})">{shapes}</g></svg>')
+    return (f'<svg width="{width:g}" height="{height:g}" viewBox="{min_x:g} {min_y:g} {width:g} {height:g}" xmlns="http://www.w3.org/2000/svg">'
+            f'<g transform="translate({min_x + (width - size) / 2:g} {min_y + (height - size) / 2:g}) scale({size / 128:g})">{shapes}</g></svg>')
+
+
+def orange_mark_png(width, height, color="#FF7A00"):
+    """The logo, as large as fits, centred on a transparent width x height picture (None without rsvg-convert)."""
+    svg = orange_mark_in_box((0, 0, width, height), color)
     try:
         return subprocess.run(["rsvg-convert", "-w", str(width), "-h", str(height), "-f", "png"],
                               input=svg.encode("utf-8"), capture_output=True, check=True).stdout
@@ -191,20 +198,46 @@ def _png_size(raw):
     return None
 
 
+_ONECONFIG_SPRITES = "assets/oneconfig/textures/gui/sprites/"
+
+
 def _is_polyfrost_logo(lower):
-    """A picture named after Polyfrost (its own file name or the folder it lies in): the logo shown on buttons and
-    headers. The theme previews (polyfrosted / polyglass) are screenshots, not logos, and class paths are not pictures."""
+    """A picture that shows Polyfrost's logo: named after Polyfrost (its own file name or the folder it lies in), or
+    one of the sprites OneConfig puts on its own buttons (the one on the pause screen is its logo). The theme
+    previews (polyfrosted / polyglass) are screenshots, not logos, and class paths are not pictures."""
     if not lower.endswith((".png", ".svg")) or lower.startswith("org/polyfrost/"):
         return False
+    if lower.startswith(_ONECONFIG_SPRITES) and lower.endswith(".png"):
+        return True
     parts = lower.split("/")
     named = [part for part in parts[-2:] if "polyfrost" in part]
     return bool(named) and not any("polyfrosted" in part or "polyglass" in part for part in parts)
 
 
+def _svg_box(raw):
+    """(min x, min y, width, height) of an SVG picture, or None."""
+    tag = re.search(r"<svg\b[^>]*>", raw[:4000].decode("utf-8", "replace"), re.S)
+    if not tag:
+        return None
+    attributes = tag.group(0)
+    view_box = re.search(r'viewBox\s*=\s*"([^"]+)"', attributes)
+    if view_box:
+        numbers = [float(x) for x in re.findall(r"-?\d+(?:\.\d+)?", view_box.group(1))]
+        if len(numbers) == 4 and numbers[2] > 0 and numbers[3] > 0:
+            return tuple(numbers)
+    width = re.search(r'\swidth\s*=\s*"(\d+(?:\.\d+)?)', attributes)
+    height = re.search(r'\sheight\s*=\s*"(\d+(?:\.\d+)?)', attributes)
+    if width and height and float(width.group(1)) > 0 and float(height.group(1)) > 0:
+        return (0.0, 0.0, float(width.group(1)), float(height.group(1)))
+    return None
+
+
 def _orange_logo_for(lower, raw):
     """The Orange logo in the format and size of the picture it replaces, or None to leave the picture alone."""
     if lower.endswith(".svg"):
-        return orange_mark_svg("#FF7A00")   # orange shows on dark and light buttons alike, tinted or not
+        # orange shows on dark and light buttons alike, tinted or not
+        box = _svg_box(raw)
+        return orange_mark_in_box(box).encode("utf-8") if box else orange_mark_svg("#FF7A00")
     size = _png_size(raw)
     return orange_mark_png(*size) if size else None
 
@@ -1076,6 +1109,11 @@ def build_target(target, args, loader_version, check_loader=None):
             # The jar in extra/ is built for the pinned version only; other versions take the published mod.
             add(OTHER_VERSION_LOCAL_MODS.get(slug, slug), None, path, display_name, True)
 
+    for slug, (path, display_name) in LOADER_LIBS.get(target.loader, {}).items():
+        if not strict:
+            print(f"Libraries of {target.loader}:")
+            add(slug, None, path, display_name, False)
+
     # What the chosen builds declare as required and the bundle does not have yet (libraries such as the
     # Ornithe Standard Libraries): fetched too, a few levels deep, and hidden in Mod Menu like every library.
     for _level in range(4):
@@ -1189,6 +1227,10 @@ def build_target(target, args, loader_version, check_loader=None):
 
 # Mods that are not on Modrinth under the name used here (or whose jar only exists in extra/ for 1.21.11).
 OTHER_VERSION_LOCAL_MODS = {"armorhud": "ukus-armor-hud"}
+
+# Libraries that a loader needs for the OneConfig builds but that their Modrinth pages do not list as dependencies:
+# Pylon puts LWJGL 3 under Minecraft 1.8.9, OneConfig on Ornithe refuses to start without it.
+LOADER_LIBS = {"ornithe": {"pylon": ("mods/pylon.jar", "Pylon")}}
 
 
 class Args:

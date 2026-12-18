@@ -517,6 +517,36 @@ class ProjectsAndDependencies(unittest.TestCase):
         helper = next(args.out_dir.glob("helper-26.1.2.jar"))
         self.assertEqual(mod_json_of(helper.read_bytes())["version"], "0.2.0")
 
+    def test_pylon_is_bundled_for_ornithe_although_no_mod_lists_it(self):
+        needs_pylon = mod("oneconfig", "1.8.9", {"depends": {"minecraft": "1.8.9", "fabricloader": ">=0.15", "pylon": ">=0.2.4"}})
+        registry = {
+            "oneconfig": {"1.8.9": [("1.12.1", "release", needs_pylon, {"loaders": ["ornithe"]})]},
+            "pylon": {"1.8.9": [("0.2.5", "release", mod("pylon", "1.8.9", {"version": "0.2.5"}), {"loaders": ["ornithe"]})]},
+        }
+
+        (entry, summary), args = self.build(registry, mc="1.8.9", loader="ornithe")
+
+        self.assertIn("mods/pylon.jar", self.paths(args, "1.8.9"))
+        self.assertIn("mods/orange-config.jar", self.paths(args, "1.8.9"))
+        pylon = next(args.out_dir.glob("pylon-1.8.9.jar"))
+        self.assertEqual(mod_json_of(pylon.read_bytes())["custom"]["modmenu"]["badges"], ["library"])
+
+    def test_without_pylon_oneconfig_on_ornithe_is_left_out(self):
+        needs_pylon = mod("oneconfig", "1.8.9", {"depends": {"minecraft": "1.8.9", "fabricloader": ">=0.15", "pylon": ">=0.2.4"}})
+        registry = {"oneconfig": {"1.8.9": [("1.12.1", "release", needs_pylon, {"loaders": ["ornithe"]})]}}
+
+        (entry, summary), args = self.build(registry, mc="1.8.9", loader="ornithe")
+
+        self.assertIsNone(entry)   # nothing that can load: no bundle for this version
+
+    def test_fabric_bundles_do_not_get_pylon(self):
+        registry = {"pylon": {"26.1.2": [("0.2.5", "release", mod("pylon", ">=26"))]},
+                    "polyblur": {"26.1.2": [("1", "release", mod("polyblur", ">=26"))]}}
+
+        (entry, summary), args = self.build(registry)
+
+        self.assertNotIn("mods/pylon.jar", self.paths(args))
+
     def test_the_pinned_bundle_does_not_resolve_dependencies(self):
         core = self.tmp / "core-1.21.11.jar"
         core.write_bytes(make_jar({"schemaVersion": 1, "id": "orange", "version": "1.1.2", "name": "OrangeClient"}))
@@ -693,6 +723,43 @@ class PolyfrostLogo(unittest.TestCase):
     def test_the_svg_logo_takes_the_colour_it_is_asked_for(self):
         self.assertIn(b'fill="#FF7A00"', make_bundle.orange_mark_svg("#FF7A00"))
         self.assertNotIn(b'fill="#fff"', make_bundle.orange_mark_svg("#FF7A00"))
+
+    def test_the_sprites_of_oneconfigs_own_buttons_count_as_logos(self):
+        self.assertTrue(make_bundle._is_polyfrost_logo("assets/oneconfig/textures/gui/sprites/pause_menu.png"))
+        self.assertTrue(make_bundle._is_polyfrost_logo("assets/oneconfig/textures/gui/sprites/title/home.png"))
+        self.assertFalse(make_bundle._is_polyfrost_logo("assets/oneconfig/textures/gui/sprites/pause_menu.png.mcmeta"))
+        self.assertFalse(make_bundle._is_polyfrost_logo("assets/other/textures/gui/sprites/pause_menu.png"))
+
+    @unittest.skipUnless(shutil.which("rsvg-convert"), "rsvg-convert is needed to draw the PNG")
+    def test_the_pause_menu_sprite_becomes_a_sprite_of_the_same_size(self):
+        original = tiny_png(16, 16)
+        jar = jar_with({"id": "oneconfig", "name": "OneConfig"}, {
+            "assets/oneconfig/textures/gui/sprites/pause_menu.png": original,
+            "assets/oneconfig/textures/gui/sprites/pause_menu.png.mcmeta": b'{"gui": {}}'})
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            patched = make_bundle.patch_zip(jar, "OrangeConfig", None, "oneconfig", strict=False)
+
+        sprite = read_entry(patched, "assets/oneconfig/textures/gui/sprites/pause_menu.png")
+        self.assertNotEqual(sprite, original)
+        self.assertEqual(make_bundle._png_size(sprite), (16, 16))
+        self.assertEqual(read_entry(patched, "assets/oneconfig/textures/gui/sprites/pause_menu.png.mcmeta"), b'{"gui": {}}')
+        self.assertIn("pause_menu.png: replaced by the Orange logo", out.getvalue())
+
+    def test_a_wide_svg_logo_keeps_its_shape(self):
+        wide = b'<svg xmlns="http://www.w3.org/2000/svg" width="300" height="48" viewBox="0 0 300 48"><path d="M0 0"/></svg>'
+
+        logo = make_bundle._orange_logo_for("assets/oneconfig/brand/by-polyfrost.svg", wide).decode("utf-8")
+
+        self.assertIn('width="300" height="48" viewBox="0 0 300 48"', logo)
+        self.assertIn("translate(126 0) scale(0.375)", logo)   # 48 units high, centred: (300 - 48) / 2 = 126
+        self.assertIn('fill="#FF7A00"', logo)
+
+    def test_an_svg_without_a_viewbox_is_measured_by_width_and_height(self):
+        self.assertEqual(make_bundle._svg_box(b'<svg width="40" height="20"><g/></svg>'), (0.0, 0.0, 40.0, 20.0))
+        self.assertEqual(make_bundle._svg_box(b'<?xml version="1.0"?><svg viewBox="0 0 24 24"></svg>'), (0.0, 0.0, 24.0, 24.0))
+        self.assertIsNone(make_bundle._svg_box(b"<svg>nothing to measure</svg>"))
+        self.assertIsNone(make_bundle._svg_box(b"not an svg"))
 
     def test_a_png_that_cannot_be_read_is_left_alone(self):
         self.assertIsNone(make_bundle._orange_logo_for("assets/polyfrost.png", b"not a png"))

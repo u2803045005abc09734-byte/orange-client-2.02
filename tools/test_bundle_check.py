@@ -159,5 +159,64 @@ class Visibility(unittest.TestCase):
         self.assertFalse(bc.is_visible_in_mod_menu({"custom": {"modmenu": {"parent": "x"}}}))
 
 
+class Alternatives(unittest.TestCase):
+    """The Ornithe Standard Libraries carry one build of every module per Minecraft range; only the one that fits loads."""
+
+    def osl(self, *ranges):
+        nested = {f"META-INF/jars/net-{i}.jar": jar({"schemaVersion": 1, "id": "osl-net", "version": f"0.{i}",
+                                                     "depends": {"minecraft": predicate}})
+                  for i, predicate in enumerate(ranges)}
+        return jar({"schemaVersion": 1, "id": "osl", "version": "1"}, nested)
+
+    def test_the_build_that_fits_the_minecraft_version_is_enough(self):
+        kept, dropped = bc.check_set({"mods/osl.jar": self.osl(">=1.0 <=1.7", ">=1.8 <=1.8.9", ">=1.9 <=1.12")}, "1.8.9", "0.20.1")
+
+        self.assertEqual(kept, ["mods/osl.jar"])
+        self.assertEqual(dropped, {})
+
+    def test_the_jar_is_dropped_when_no_build_fits(self):
+        kept, dropped = bc.check_set({"mods/osl.jar": self.osl(">=1.0 <=1.7", ">=1.9 <=1.12")}, "1.8.9", "0.20.1")
+
+        self.assertEqual(kept, [])
+        self.assertEqual(len(dropped["mods/osl.jar"]), 2)
+        self.assertIn("osl-net needs minecraft >=1.0 <=1.7, this is 1.8.9", dropped["mods/osl.jar"])
+        self.assertIn("osl-net needs minecraft >=1.9 <=1.12, this is 1.8.9", dropped["mods/osl.jar"])
+
+    def test_a_mod_that_needs_the_module_is_served_by_the_fitting_build(self):
+        needs = jar({"schemaVersion": 1, "id": "oneconfig", "version": "1", "depends": {"osl-net": "*"}})
+
+        kept, dropped = bc.check_set({"mods/osl.jar": self.osl(">=1.0 <=1.7", ">=1.8 <=1.8.9"), "mods/oneconfig.jar": needs}, "1.8.9", "0.20.1")
+
+        self.assertEqual(sorted(kept), ["mods/oneconfig.jar", "mods/osl.jar"])
+
+    def test_a_build_that_does_not_fit_provides_nothing(self):
+        needs = jar({"schemaVersion": 1, "id": "oneconfig", "version": "1", "depends": {"osl-net": "*"}})
+
+        kept, dropped = bc.check_set({"mods/osl.jar": self.osl(">=1.0 <=1.7"), "mods/oneconfig.jar": needs}, "1.8.9", "0.20.1")
+
+        self.assertEqual(kept, [])
+        self.assertIn("oneconfig needs osl-net *, which is not in the bundle", dropped["mods/oneconfig.jar"])
+
+    def test_builds_of_one_mod_in_different_jars_are_alternatives_too(self):
+        old = jar({"schemaVersion": 1, "id": "lib", "version": "1", "depends": {"minecraft": "<=1.7"}})
+        new = jar({"schemaVersion": 1, "id": "lib", "version": "2", "depends": {"minecraft": ">=1.8"}})
+
+        kept, dropped = bc.check_set({"mods/lib-old.jar": old, "mods/lib-new.jar": new}, "1.8.9", "0.20.1")
+
+        self.assertEqual(sorted(kept), ["mods/lib-new.jar", "mods/lib-old.jar"])
+
+    def test_a_working_build_inside_a_dropped_jar_no_longer_counts(self):
+        # the jar that carries the fitting build needs something that is missing, so nothing provides the module
+        carrier = jar({"schemaVersion": 1, "id": "carrier", "version": "1", "depends": {"missing": "*"}},
+                      {"META-INF/jars/net.jar": jar({"schemaVersion": 1, "id": "osl-net", "version": "1"})})
+        needs = jar({"schemaVersion": 1, "id": "oneconfig", "version": "1", "depends": {"osl-net": "*"}})
+
+        kept, dropped = bc.check_set({"mods/carrier.jar": carrier, "mods/oneconfig.jar": needs}, "1.8.9", "0.20.1")
+
+        self.assertEqual(kept, [])
+        self.assertIn("carrier needs missing *, which is not in the bundle", dropped["mods/carrier.jar"])
+        self.assertIn("oneconfig needs osl-net *, which is not in the bundle", dropped["mods/oneconfig.jar"])
+
+
 if __name__ == "__main__":
     unittest.main()
