@@ -4,7 +4,8 @@
 Used by make_bundle.py (to leave out a mod that cannot load on a version) and by
 verify_bundle.py (as the gate before anything is published). The rules follow what
 Fabric Loader checks at startup: every mod's `depends` must be satisfied by the
-Minecraft version, the loader, or another mod of the set (nested jars included).
+Minecraft version, the loader, or another mod of the set (nested jars included). A nested mod that cannot
+load is skipped, which only matters to the mods that need it.
 """
 import io
 import json
@@ -178,13 +179,20 @@ def _problems_for(mods, provided, minecraft, loader_version):
     return problems
 
 
-def check_set(jars, minecraft, loader_version=None):
+def check_set(jars, minecraft, loader_version=None, skipped=None):
     """jars: {path: bytes}. Returns (kept, dropped): kept is a list of paths that can load together,
     dropped is {path: [reasons]} for the jars that cannot (their dependents are dropped as well).
 
     Several mods with the same id are alternatives, as in Fabric Loader: the Ornithe Standard Libraries carry
     one build of every module per Minecraft range, and only the one that fits is used. A mod id works when
-    at least one of its builds can load; a jar is dropped when one of its mods has no build that can."""
+    at least one of its builds can load.
+
+    A jar is dropped when its own mod cannot load. A mod nested inside it that has no build that can load is
+    only skipped: the Ornithe Standard Libraries are one file for every Minecraft version from a1.0.4 to 1.14.4,
+    and a module such as osl-datagen has builds for 1.13 and 1.14 only, yet the file loads on 1.8.9. Whatever
+    needs a skipped module is dropped, because nothing provides it any more.
+
+    `skipped`, when given, is a list that receives (path, mod id) for every nested mod that is skipped."""
     infos = {path: read_mods(data) for path, data in jars.items()}
     kept = [path for path in jars if infos[path]]
     dropped = {path: ["not a Fabric mod (no fabric.mod.json)"] for path in jars if not infos[path]}
@@ -215,12 +223,18 @@ def check_set(jars, minecraft, loader_version=None):
         for path in kept:
             reasons = []
             for index, entry in enumerate(infos[path]):
-                if entry["meta"].get("id") in working_ids:
+                if entry["nested"] or entry["meta"].get("id") in working_ids:
                     continue
                 reasons += problems_of.get((path, index)) or [f"{entry['meta'].get('id')} cannot load"]
             if reasons:
                 newly[path] = reasons
         if not newly:
+            if skipped is not None:
+                for path in kept:
+                    for entry in infos[path]:
+                        mod_id = entry["meta"].get("id")
+                        if entry["nested"] and mod_id not in working_ids and (path, mod_id) not in skipped:
+                            skipped.append((path, mod_id))
             return kept, dropped
         for path, reasons in newly.items():
             dropped[path] = reasons

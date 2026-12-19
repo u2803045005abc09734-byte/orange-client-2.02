@@ -962,10 +962,45 @@ def report_brand_text(path, data):
                             if decoded not in seen:
                                 seen.append(decoded)
             elif name.lower().endswith((".lang", ".json")) and "mixin" not in name.lower() and _UI_BRAND.search(raw):
-                if name not in seen:
-                    seen.append(f"[file] {name}")
+                if name.lower().endswith("fabric.mod.json"):
+                    continue   # ids, entrypoints and package names: never player-visible
+                lines = _brand_texts_of_file(name, raw)
+                if lines:
+                    seen.append(f"[file] {name}: " + " ; ".join(lines))
     if seen:
         print(f"  brand text left in {path}: " + " | ".join(seen[:12]))
+
+
+def _brand_texts_of_file(name, raw):
+    """The (key = value) lines of a language file whose VALUE still names an old brand, shortened for the log."""
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return []
+    pairs = []
+    if name.lower().endswith(".json"):
+        try:
+            document = json.loads(text)
+        except ValueError:
+            document = None
+        def walk(node, key=""):
+            if isinstance(node, dict):
+                for child_key, child in node.items():
+                    walk(child, f"{key}.{child_key}" if key else str(child_key))
+            elif isinstance(node, list):
+                for index, child in enumerate(node):
+                    walk(child, f"{key}[{index}]")
+            elif isinstance(node, str):
+                pairs.append((key, node))
+        walk(document)
+    else:
+        for line in text.splitlines():
+            if "=" in line and not line.lstrip().startswith(("#", "//")):
+                key, _, value = line.partition("=")
+                pairs.append((key.strip(), value.strip()))
+    brand = _UI_BRAND.pattern.decode("ascii")
+    found = [f"{key} = {value[:90]!r}" for key, value in pairs if re.search(brand, value, re.I)]
+    return found[:6] + ([f"(+{len(found) - 6} more)"] if len(found) > 6 else [])
 
 
 _PICTURES = (".png", ".svg", ".ico", ".jpg", ".jpeg", ".webp", ".gif")
@@ -1151,16 +1186,22 @@ def build_target(target, args, loader_version, check_loader=None):
 
     # Which jars can load together on this version? The pinned bundle is only reported on (it is known to
     # work), every other version drops what cannot load.
-    kept, dropped = bundle_check.check_set(jars, target.mc, check_loader)
+    skipped = []
+    kept, dropped = bundle_check.check_set(jars, target.mc, check_loader, skipped)
     if real_core and CORE_PATH in dropped and not strict:
         print(f"  the built core does not fit this bundle ({'; '.join(dropped[CORE_PATH])}); using the stand-in entry")
         real_core = False
         jars[CORE_PATH] = stub
-        kept, dropped = bundle_check.check_set(jars, target.mc, check_loader)
+        skipped = []
+        kept, dropped = bundle_check.check_set(jars, target.mc, check_loader, skipped)
     for path, reasons in sorted(dropped.items()):
         print(f"  {'REPORT' if strict else 'LEFT OUT'} {path}: {'; '.join(reasons)}")
         if not strict:
             left_out.append((path, "; ".join(reasons)))
+    for path in sorted({path for path, _ in skipped}):
+        modules = sorted(mod_id for skipped_path, mod_id in skipped if skipped_path == path)
+        print(f"  {path}: {len(modules)} nested module(s) have no build for {target.mc} and are skipped by the loader: "
+              + ", ".join(modules[:12]) + (" ..." if len(modules) > 12 else ""))
     if strict:
         kept = list(jars)
 

@@ -177,8 +177,9 @@ class FakeModrinth:
 
     def version_json(self, slug, mc, entry):
         number, kind, meta = entry[:3]
+        extra = entry[3] if len(entry) > 3 else {}
         blob_url = f"fake://{slug}/{mc}/{number}"
-        self.blobs[blob_url] = make_jar(meta)
+        self.blobs[blob_url] = make_jar(meta, extra.get("nested"))   # nested: {path in the jar: fabric.mod.json dict}
         version = {
             "id": f"{slug}-{mc}-{number}",
             "project_id": self.project_id(slug),
@@ -189,7 +190,7 @@ class FakeModrinth:
             "dependencies": [],
             "files": [{"primary": True, "url": blob_url, "filename": f"{slug}-{number}.jar"}],
         }
-        version.update(entry[3] if len(entry) > 3 else {})
+        version.update({key: value for key, value in extra.items() if key != "nested"})
         return version
 
     def get_json(self, url):
@@ -531,6 +532,28 @@ class ProjectsAndDependencies(unittest.TestCase):
         pylon = next(args.out_dir.glob("pylon-1.8.9.jar"))
         self.assertEqual(mod_json_of(pylon.read_bytes())["custom"]["modmenu"]["badges"], ["library"])
 
+    def test_the_universal_osl_jar_stays_although_one_of_its_modules_has_no_build_for_the_version(self):
+        # one file for every Minecraft version; osl-datagen has builds for 1.13+ only, yet it loads on 1.8.9
+        osl_nested = {"META-INF/jars/core-old.jar": mod("osl-core", ">=1.0 <=1.12"),
+                      "META-INF/jars/core-new.jar": mod("osl-core", ">=1.13"),
+                      "META-INF/jars/datagen.jar": mod("osl-datagen", ">=1.13 <=1.14.4")}
+        needs = mod("oneconfig", "1.8.9", {"depends": {"minecraft": "1.8.9", "fabricloader": ">=0.15", "osl-core": ">=1.0", "pylon": ">=0.2.4"},
+                                           })
+        registry = {
+            "oneconfig": {"1.8.9": [("1.12.1", "release", needs, {"loaders": ["ornithe"],
+                                    "dependencies": [{"project_id": "id-osl", "dependency_type": "required"}]})]},
+            "osl": {"1.8.9": [("0.27.0", "beta", mod("osl", ">=1.0"), {"loaders": ["ornithe"], "nested": osl_nested})]},
+            "pylon": {"1.8.9": [("0.2.5", "release", mod("pylon", "1.8.9"), {"loaders": ["ornithe"]})]},
+        }
+
+        (entry, summary), args = self.build(registry, mc="1.8.9", loader="ornithe")
+
+        paths = self.paths(args, "1.8.9")
+        self.assertIn("mods/osl.jar", paths)
+        self.assertIn("mods/orange-config.jar", paths)
+        self.assertIn("1 nested module(s) have no build for 1.8.9 and are skipped by the loader: osl-datagen", self.out)
+        self.assertNotIn("LEFT OUT", self.out)
+
     def test_without_pylon_oneconfig_on_ornithe_is_left_out(self):
         needs_pylon = mod("oneconfig", "1.8.9", {"depends": {"minecraft": "1.8.9", "fabricloader": ">=0.15", "pylon": ">=0.2.4"}})
         registry = {"oneconfig": {"1.8.9": [("1.12.1", "release", needs_pylon, {"loaders": ["ornithe"]})]}}
@@ -819,6 +842,33 @@ class Reports(unittest.TestCase):
             make_bundle.report_pause_hooks("mods/x.jar", outer)
 
         self.assertIn("a/B.class: icon.png", out.getvalue())
+
+    def test_the_brand_text_report_shows_the_language_lines_that_still_name_a_brand(self):
+        lang = json.dumps({"oneconfig.title": "Welcome to OneConfig!", "oneconfig.ok": "Fine", "nested": {"by": "Made by Polyfrost"}})
+        outer = jar_with({"id": "oneconfig", "name": "OneConfig"}, {"assets/oneconfig/lang/en_us.json": lang})
+
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            make_bundle.report_brand_text("mods/orange-config.jar", outer)
+
+        text = out.getvalue()
+        self.assertIn("assets/oneconfig/lang/en_us.json: oneconfig.title = 'Welcome to OneConfig!'", text)
+        self.assertIn("nested.by = 'Made by Polyfrost'", text)
+        self.assertNotIn("oneconfig.ok", text)   # the KEY names the brand, the value does not
+        self.assertNotIn("fabric.mod.json", text)   # ids and package names are not player-visible
+
+    def test_the_brand_text_report_reads_old_lang_files_too(self):
+        lines = make_bundle._brand_texts_of_file(
+            "assets/x/en_default.lang", b"# Polyfrost comment\nbutton.discord=Join the Polyfrost Discord\nbutton.ok=OK\n")
+
+        self.assertEqual(lines, ["button.discord = 'Join the Polyfrost Discord'"])
+
+    def test_a_language_file_with_many_brand_lines_is_cut_short(self):
+        lang = json.dumps({f"k{i}": f"OneConfig {i}" for i in range(10)}).encode("utf-8")
+
+        lines = make_bundle._brand_texts_of_file("a.json", lang)
+
+        self.assertEqual(len(lines), 7)
+        self.assertEqual(lines[-1], "(+4 more)")
 
     def test_a_broken_class_does_not_stop_the_report(self):
         outer = jar_with({"id": "x", "name": "X"}, {"a/B.class": b"\xca\xfe\xba\xbe PauseScreen but not a class"})

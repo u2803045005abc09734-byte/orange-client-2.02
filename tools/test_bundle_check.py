@@ -120,14 +120,35 @@ class DependencySet(unittest.TestCase):
 
         self.assertEqual(sorted(kept), ["mods/outer.jar", "mods/user.jar"])
 
-    def test_nested_mod_with_unmet_dependency_drops_the_whole_jar(self):
+    def test_nested_mod_with_unmet_dependency_is_skipped_and_the_jar_stays(self):
         inner = jar({"id": "inner", "version": "1", "depends": {"nothing-provides-this": "*"}})
         jars = {"mods/outer.jar": jar({"id": "outer", "version": "1"}, nested={"META-INF/jars/inner.jar": inner})}
 
         kept, dropped = bc.check_set(jars, "1.21.11")
 
+        self.assertEqual(kept, ["mods/outer.jar"])
+        self.assertEqual(dropped, {})
+
+    def test_whatever_needs_a_skipped_nested_mod_is_dropped(self):
+        inner = jar({"id": "inner", "version": "1", "depends": {"nothing-provides-this": "*"}})
+        jars = {
+            "mods/outer.jar": jar({"id": "outer", "version": "1"}, nested={"META-INF/jars/inner.jar": inner}),
+            "mods/user.jar": jar({"id": "user", "version": "1", "depends": {"inner": "*"}}),
+        }
+
+        kept, dropped = bc.check_set(jars, "1.21.11")
+
+        self.assertEqual(kept, ["mods/outer.jar"])
+        self.assertIn("user needs inner *, which is not in the bundle", dropped["mods/user.jar"])
+
+    def test_the_jars_own_mod_still_decides_when_it_needs_a_skipped_nested_mod(self):
+        inner = jar({"id": "inner", "version": "1", "depends": {"minecraft": "<=1.7"}})
+        outer = jar({"id": "outer", "version": "1", "depends": {"inner": "*"}}, nested={"META-INF/jars/inner.jar": inner})
+
+        kept, dropped = bc.check_set({"mods/outer.jar": outer}, "1.21.11")
+
         self.assertEqual(kept, [])
-        self.assertIn("nothing-provides-this", dropped["mods/outer.jar"][0])
+        self.assertIn("outer needs inner *, which is not in the bundle", dropped["mods/outer.jar"])
 
     def test_provider_version_too_old(self):
         jars = {
@@ -174,13 +195,26 @@ class Alternatives(unittest.TestCase):
         self.assertEqual(kept, ["mods/osl.jar"])
         self.assertEqual(dropped, {})
 
-    def test_the_jar_is_dropped_when_no_build_fits(self):
-        kept, dropped = bc.check_set({"mods/osl.jar": self.osl(">=1.0 <=1.7", ">=1.9 <=1.12")}, "1.8.9", "0.20.1")
+    def test_the_skipped_modules_can_be_listed(self):
+        skipped = []
 
-        self.assertEqual(kept, [])
-        self.assertEqual(len(dropped["mods/osl.jar"]), 2)
-        self.assertIn("osl-net needs minecraft >=1.0 <=1.7, this is 1.8.9", dropped["mods/osl.jar"])
-        self.assertIn("osl-net needs minecraft >=1.9 <=1.12, this is 1.8.9", dropped["mods/osl.jar"])
+        bc.check_set({"mods/osl.jar": self.osl(">=1.13 <=1.13.2", ">=1.14 <=1.14.4")}, "1.8.9", "0.20.1", skipped)
+
+        self.assertEqual(skipped, [("mods/osl.jar", "osl-net")])   # once per module, not once per build
+
+    def test_nothing_is_listed_when_a_build_fits(self):
+        skipped = []
+
+        bc.check_set({"mods/osl.jar": self.osl(">=1.0 <=1.7", ">=1.8 <=1.8.9")}, "1.8.9", "0.20.1", skipped)
+
+        self.assertEqual(skipped, [])
+
+    def test_a_module_without_a_fitting_build_is_skipped_and_the_jar_stays(self):
+        # osl-datagen has builds for 1.13 and 1.14 only, and the universal jar still loads on 1.8.9
+        kept, dropped = bc.check_set({"mods/osl.jar": self.osl(">=1.13 <=1.13.2", ">=1.14 <=1.14.4")}, "1.8.9", "0.20.1")
+
+        self.assertEqual(kept, ["mods/osl.jar"])
+        self.assertEqual(dropped, {})
 
     def test_a_mod_that_needs_the_module_is_served_by_the_fitting_build(self):
         needs = jar({"schemaVersion": 1, "id": "oneconfig", "version": "1", "depends": {"osl-net": "*"}})
@@ -194,7 +228,8 @@ class Alternatives(unittest.TestCase):
 
         kept, dropped = bc.check_set({"mods/osl.jar": self.osl(">=1.0 <=1.7"), "mods/oneconfig.jar": needs}, "1.8.9", "0.20.1")
 
-        self.assertEqual(kept, [])
+        self.assertEqual(kept, ["mods/osl.jar"])
+        self.assertEqual(list(dropped), ["mods/oneconfig.jar"])
         self.assertIn("oneconfig needs osl-net *, which is not in the bundle", dropped["mods/oneconfig.jar"])
 
     def test_builds_of_one_mod_in_different_jars_are_alternatives_too(self):
