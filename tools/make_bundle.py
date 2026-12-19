@@ -256,6 +256,35 @@ def _human_rename(orig, new):
         return None
     return fn
 
+_URL = re.compile(rb"https?://[^\s\"'<>\\]+")
+_BRAND_SWAPS = ((b"OneClient", b"OrangeClient"), (b"One Client", b"Orange Client"),
+                (b"OneConfig", b"OrangeConfig"), (b"One Config", b"Orange Config"))
+
+
+def _swap_brand_text(raw):
+    """OneClient / OneConfig -> OrangeClient / OrangeConfig in text files, except inside web addresses: a repository
+    called Polyfrost/OneConfig does not become Polyfrost/OrangeConfig, which would not exist (OneConfig downloads
+    its menu sounds from such an address)."""
+    def swap(chunk):
+        for old, new in _BRAND_SWAPS:
+            chunk = chunk.replace(old, new)
+        return chunk
+    parts, last = [], 0
+    for match in _URL.finditer(raw):
+        parts.append(swap(raw[last:match.start()]))
+        parts.append(match.group(0))
+        last = match.end()
+    parts.append(swap(raw[last:]))
+    return b"".join(parts)
+
+
+def _human_text_rename(orig, new):
+    """Like _human_rename, but only for sentences (text with spaces): a bare constant such as "OneConfig" may be an id
+    that other mods look up, so it stays."""
+    inner = _human_rename(orig, new)
+    return lambda text: inner(text) if b" " in text else None
+
+
 ONECONFIG_UI_NAMES = {
     b"ONECONFIG": b"ORANGECLIENT",
     b"Polyfrosted Dark": b"OrangeLava Dark", b"Polyfrosted Light": b"OrangeLava Light",
@@ -647,6 +676,9 @@ def patch_zip(data, display_name, badge=None, slug=None, top=True, visible=False
                         raw = _patch_or_skip(_vanillahud_preview_only_in_editor, raw, strict, lower)
                     if slug == "polycrosshair":
                         raw = _patch_or_skip(lambda data: _orangecrosshair_patch_class(lower, data), raw, strict, lower)
+                if slug == "oneconfig" and not strict and lower.startswith("org/polyfrost/"):
+                    # OneConfig 1.12 shows sentences such as "Welcome to OneConfig!" that come from its classes
+                    raw = _replace_utf8_constants(raw, {}, _human_text_rename("OneConfig", "OrangeConfig"))
                 if slug == "oneconfig" and lower.startswith("org/polyfrost/oneconfig/internal/"):
                     # Menu header and theme names (OrangeClient / OrangeFrosted / OrangeGlass).
                     raw = _retarget_string_constants(raw, ONECONFIG_UI_NAMES)
@@ -693,10 +725,7 @@ def patch_zip(data, display_name, badge=None, slug=None, top=True, visible=False
             elif (lower.endswith((".lang", ".json", ".txt", ".xml", ".svg", ".toml"))
                   and "license" not in lower and "mixin" not in lower.rsplit("/", 1)[-1]):
                 # Mixin config entries are JVM class identifiers, not UI copy.
-                raw = (raw.replace(b"OneClient", b"OrangeClient")
-                       .replace(b"One Client", b"Orange Client")
-                       .replace(b"OneConfig", b"OrangeConfig")
-                       .replace(b"One Config", b"Orange Config"))
+                raw = _swap_brand_text(raw)
                 if slug == "crashpatch" and "crashpatch" in lower:
                     raw = (raw.replace(b"If the solution above doesn't help, join", b"")
                            .replace(b"https://polyfrost.org/discord", b"")
@@ -957,8 +986,10 @@ def report_brand_text(path, data):
                 for entry in pool.values():
                     if entry[0] == 1 and _UI_BRAND.search(entry[1]):
                         text = entry[1]
-                        if 3 <= len(text) <= 100 and not re.search(rb"[/;()<>\[\]$:=]", text):
-                            decoded = text.decode("utf-8", "replace")
+                        # a sentence a player may read, or the bare brand name; identifiers and file names are not
+                        if 3 <= len(text) <= 100 and not re.search(rb"[/;()<>\[\]$:=]", text) and (
+                                b" " in text or _UI_BRAND.fullmatch(text)):
+                            decoded = f"{name.rsplit('/', 1)[-1][:-6]}: {text.decode('utf-8', 'replace')}"
                             if decoded not in seen:
                                 seen.append(decoded)
             elif name.lower().endswith((".lang", ".json")) and "mixin" not in name.lower() and _UI_BRAND.search(raw):
@@ -968,7 +999,7 @@ def report_brand_text(path, data):
                 if lines:
                     seen.append(f"[file] {name}: " + " ; ".join(lines))
     if seen:
-        print(f"  brand text left in {path}: " + " | ".join(seen[:12]))
+        print(f"  brand text left in {path}: " + " | ".join(seen[:30]))
 
 
 def _brand_texts_of_file(name, raw):
@@ -1005,6 +1036,57 @@ def _brand_texts_of_file(name, raw):
 
 _PICTURES = (".png", ".svg", ".ico", ".jpg", ".jpeg", ".webp", ".gif")
 _BRANDISH_PICTURE = re.compile(r"polyfrost|oneconfig|logo|brand|icon|button|pause|sidebar|/ico/", re.I)
+
+
+_COLOR_CLASS = re.compile(r"theme|brand|token|palette|accent|colou?r", re.I)
+
+
+def _numeric_constants(data):
+    """Integer and Long constants of a class file's constant pool: [(tag, value)]."""
+    sizes = {3: 4, 4: 4, 5: 8, 6: 8, 7: 2, 8: 2, 9: 4, 10: 4, 11: 4, 12: 4, 15: 3, 16: 2, 17: 4, 18: 4, 19: 2, 20: 2}
+    count = int.from_bytes(data[8:10], "big")
+    pos, i, found = 10, 1, []
+    while i < count:
+        tag = data[pos]
+        if tag == 1:
+            pos += 3 + int.from_bytes(data[pos + 1:pos + 3], "big")
+        else:
+            if tag == 3:
+                found.append((3, int.from_bytes(data[pos + 1:pos + 5], "big")))
+            elif tag == 5:
+                found.append((5, int.from_bytes(data[pos + 1:pos + 9], "big")))
+            pos += 1 + sizes[tag]
+            if tag in (5, 6):
+                i += 1
+        i += 1
+    return found
+
+
+def report_theme_colors(path, data, _top=True):
+    """Log the opaque colours in the classes that look like a theme or palette (name contains theme, brand, token,
+    palette, accent or colour): the default accent of a menu can only be recoloured once its value is known."""
+    try:
+        archive = zipfile.ZipFile(io.BytesIO(data))
+    except zipfile.BadZipFile:
+        return
+    with archive:
+        for name in archive.namelist():
+            raw = archive.read(name)
+            lower = name.lower()
+            if lower.endswith(".jar"):
+                report_theme_colors(f"{path}!{name}", raw, False)
+            elif lower.endswith(".class") and raw[:4] == b"\xca\xfe\xba\xbe" and _COLOR_CLASS.search(name.rsplit("/", 1)[-1]):
+                try:
+                    values = _numeric_constants(raw)
+                except Exception:
+                    continue
+                colors = []
+                for tag, value in values:
+                    argb = value if tag == 3 else (value if value <= 0xFFFFFFFF else None)
+                    if argb is not None and (argb >> 24) == 0xFF and f"#{argb & 0xFFFFFFFF:08X}" not in colors:
+                        colors.append(f"#{argb & 0xFFFFFFFF:08X}")
+                if colors:
+                    print(f"  colours in {path}: {name[:-6]}: " + " ".join(colors[:24]))
 
 
 def report_pictures(path, data):
@@ -1223,6 +1305,8 @@ def build_target(target, args, loader_version, check_loader=None):
         _reported.add(digest)
         if not strict:
             report_brand_text(path, jars[path])
+            if path in ("mods/orange-config.jar", "mods/polycompose.jar"):
+                report_theme_colors(path, jars[path])
         report_pictures(path, jars[path])
         report_pause_hooks(path, jars[path])
 

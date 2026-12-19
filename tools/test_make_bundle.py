@@ -877,5 +877,122 @@ class Reports(unittest.TestCase):
             make_bundle.report_pause_hooks("mods/x.jar", outer)
 
 
+class OneConfigSentences(unittest.TestCase):
+    """OneConfig 1.12 keeps some player-visible sentences in its classes, not in the language file."""
+
+    def jar_with_class(self, class_path, texts, meta=None):
+        pool = b""
+        for text in texts:
+            raw = text.encode("utf-8")
+            pool += b"\x01" + len(raw).to_bytes(2, "big") + raw
+        data = b"\xca\xfe\xba\xbe\x00\x00\x00\x41" + (len(texts) + 1).to_bytes(2, "big") + pool
+        return jar_with(meta or {"id": "oneconfig", "name": "OneConfig"}, {class_path: data})
+
+    def texts_of(self, patched, class_path):
+        raw = read_entry(patched, class_path)
+        return [entry[1].decode("utf-8") for entry in make_bundle._class_pool(raw).values() if entry[0] == 1]
+
+    def test_sentences_are_renamed_but_bare_names_and_identifiers_are_not(self):
+        path = "org/polyfrost/oneconfig/impl/Welcome.class"
+        jar = self.jar_with_class(path, ["Welcome to OneConfig!", "OneConfig", "oneconfig.json", "org.polyfrost.oneconfig.api",
+                                         "Failed to arm the OneConfig keybind handlers"])
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            patched = make_bundle.patch_zip(jar, "OrangeConfig", None, "oneconfig", strict=False)
+
+        self.assertEqual(self.texts_of(patched, path), ["Welcome to OrangeConfig!", "OneConfig", "oneconfig.json",
+                                                        "org.polyfrost.oneconfig.api", "Failed to arm the OrangeConfig keybind handlers"])
+
+    def test_the_pinned_build_keeps_its_classes_as_they_are(self):
+        path = "org/polyfrost/oneconfig/impl/Welcome.class"
+        jar = self.jar_with_class(path, ["Welcome to OneConfig!"])
+
+        patched = make_bundle.patch_zip(jar, "OrangeConfig", None, "oneconfig", strict=True)
+
+        self.assertEqual(self.texts_of(patched, path), ["Welcome to OneConfig!"])
+
+    def test_other_mods_are_not_touched_by_the_oneconfig_rule(self):
+        path = "org/polyfrost/chatting/Hello.class"
+        jar = self.jar_with_class(path, ["Powered by OneConfig here"], {"id": "chatting", "name": "Chatting"})
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            patched = make_bundle.patch_zip(jar, "OrangeChatting", None, "chatting", strict=False)
+
+        self.assertEqual(self.texts_of(patched, path), ["Powered by OneConfig here"])
+
+
+class ThemeColorReport(unittest.TestCase):
+    def class_with(self, *constants):
+        """A minimal class file whose constant pool holds the given ("int", v) / ("long", v) / ("utf8", text) entries."""
+        pool = b""
+        slots = 1
+        for kind, value in constants:
+            if kind == "int":
+                pool += b"\x03" + (value & 0xFFFFFFFF).to_bytes(4, "big")
+                slots += 1
+            elif kind == "long":
+                pool += b"\x05" + value.to_bytes(8, "big")
+                slots += 2
+            else:
+                raw = value.encode("utf-8")
+                pool += b"\x01" + len(raw).to_bytes(2, "big") + raw
+                slots += 1
+        return b"\xca\xfe\xba\xbe\x00\x00\x00\x41" + slots.to_bytes(2, "big") + pool
+
+    def test_numeric_constants_are_read_in_order(self):
+        data = self.class_with(("utf8", "x"), ("int", -13939713), ("long", 0xFFFF7A00), ("utf8", "y"), ("int", 7))
+
+        self.assertEqual(make_bundle._numeric_constants(data), [(3, 0xFF2B4BFF), (5, 0xFFFF7A00), (3, 7)])
+
+    def test_opaque_colours_of_theme_classes_are_logged(self):
+        brand = self.class_with(("int", -13939713), ("long", 0xFFFF7A00), ("int", 7), ("int", 0x00112233))
+        other = self.class_with(("int", -13939713))
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w") as jar:
+            jar.writestr("org/polyfrost/design/tokens/BrandColors.class", brand)
+            jar.writestr("org/polyfrost/design/tokens/Other.class", other)
+
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            make_bundle.report_theme_colors("mods/orange-config.jar", out.getvalue())
+
+        text = printed.getvalue()
+        self.assertIn("BrandColors: #FF2B4BFF #FFFF7A00", text)
+        self.assertNotIn("Other", text)
+        self.assertNotIn("00112233", text)
+
+
+class BrandTextSwap(unittest.TestCase):
+    def test_words_are_renamed_but_web_addresses_are_left_alone(self):
+        raw = b'{"baseUrl": "https://raw.githubusercontent.com/Polyfrost/OneConfig/v1/sounds/", "title": "Welcome to OneConfig!"}'
+
+        out = make_bundle._swap_brand_text(raw)
+
+        self.assertIn(b'"https://raw.githubusercontent.com/Polyfrost/OneConfig/v1/sounds/"', out)
+        self.assertIn(b'"Welcome to OrangeConfig!"', out)
+
+    def test_several_addresses_and_words_in_one_line(self):
+        raw = b"OneClient: see https://github.com/Polyfrost/OneClient and (https://polyfrost.org/OneConfig) or One Config"
+
+        out = make_bundle._swap_brand_text(raw)
+
+        self.assertEqual(out, b"OrangeClient: see https://github.com/Polyfrost/OneClient and (https://polyfrost.org/OneConfig) or Orange Config")
+
+    def test_a_patched_language_file_keeps_its_addresses(self):
+        lang = json.dumps({"sounds.url": "https://raw.githubusercontent.com/Polyfrost/OneConfig/v1/", "welcome": "Hi from OneConfig"})
+        jar = jar_with({"id": "oneconfig", "name": "OneConfig"}, {"assets/oneconfig/lang/en_us.json": lang.encode("utf-8")})
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            patched = make_bundle.patch_zip(jar, "OrangeConfig", None, "oneconfig", strict=False)
+
+        text = json.loads(read_entry(patched, "assets/oneconfig/lang/en_us.json"))
+        self.assertEqual(text["sounds.url"], "https://raw.githubusercontent.com/Polyfrost/OneConfig/v1/")
+        self.assertEqual(text["welcome"], "Hi from OrangeConfig")
+
+    def test_text_without_any_address_is_unchanged_in_length_logic(self):
+        self.assertEqual(make_bundle._swap_brand_text(b""), b"")
+        self.assertEqual(make_bundle._swap_brand_text(b"nothing here"), b"nothing here")
+
+
+
 if __name__ == "__main__":
     unittest.main()
