@@ -388,6 +388,43 @@ def _retarget_string_constants(data, mapping):
     out[pos:pos] = extra
     return bytes(out)
 
+# OneConfig 1.12 keeps its default accent in several classes as opaque ARGB numbers: the accent of the design
+# system (#2B4BFF, #405DFF), and its hover and pressed shades in the light themes.
+ORANGE_ACCENT_ARGB = {
+    0xFF2B4BFF: 0xFFFF7A00,
+    0xFF405DFF: 0xFFFF7A00,
+    0xFF3B54F6: 0xFFF26D00,
+    0xFF2F41E3: 0xFFE06400,
+}
+
+
+def _recolor_constants(data, mapping):
+    """Replace opaque ARGB Integer and Long constants of a class file ({old: new}). The numbers keep their size, so
+    nothing else in the class moves."""
+    if data[:4] != b"\xca\xfe\xba\xbe":
+        return data
+    sizes = {3: 4, 4: 4, 5: 8, 6: 8, 7: 2, 8: 2, 9: 4, 10: 4, 11: 4, 12: 4, 15: 3, 16: 2, 17: 4, 18: 4, 19: 2, 20: 2}
+    count = int.from_bytes(data[8:10], "big")
+    pos, i, out = 10, 1, None
+    while i < count:
+        tag = data[pos]
+        if tag == 1:
+            pos += 3 + int.from_bytes(data[pos + 1:pos + 3], "big")
+        else:
+            if tag in (3, 5):
+                width = sizes[tag]
+                value = int.from_bytes(data[pos + 1:pos + 1 + width], "big")
+                if value in mapping:
+                    if out is None:
+                        out = bytearray(data)
+                    out[pos + 1:pos + 1 + width] = mapping[value].to_bytes(width, "big")
+            pos += 1 + sizes[tag]
+            if tag in (5, 6):
+                i += 1
+        i += 1
+    return bytes(out) if out is not None else data
+
+
 ORANGE_THEME_COLORS = {
     b"#405DFF": b"#FF7A00", b"#5187F1": b"#FFA040", b"#1878F1": b"#FF7A00",
     b"#D5DBFF": b"#FFE3CC", b"#D0D7F3": b"#FFE0C7", b"#2B4BFF": b"#FF7A00",
@@ -679,8 +716,12 @@ def patch_zip(data, display_name, badge=None, slug=None, top=True, visible=False
                 if slug == "oneconfig" and not strict and lower.startswith("org/polyfrost/"):
                     # OneConfig 1.12 shows sentences such as "Welcome to OneConfig!" that come from its classes
                     raw = _replace_utf8_constants(raw, {}, _human_text_rename("OneConfig", "OrangeConfig"))
-                if slug == "oneconfig" and lower.startswith("org/polyfrost/oneconfig/internal/"):
-                    # Menu header and theme names (OrangeClient / OrangeFrosted / OrangeGlass).
+                if slug == "oneconfig" and not strict and lower.startswith("org/polyfrost/"):
+                    raw = _recolor_constants(raw, ORANGE_ACCENT_ARGB)
+                if slug == "oneconfig" and (lower.startswith("org/polyfrost/oneconfig/internal/")
+                                            or (not strict and lower.startswith("org/polyfrost/design/"))):
+                    # Menu header and theme names (OrangeClient / OrangeFrosted / OrangeGlass). The design system
+                    # defines the themes under their names and OneConfig looks them up by name, so both are renamed.
                     raw = _retarget_string_constants(raw, ONECONFIG_UI_NAMES)
                     if lower.endswith("/ui/sound/externalsounds.class"):
                         raw = _replace_utf8_constants(raw, {}, _drop_pack_description)

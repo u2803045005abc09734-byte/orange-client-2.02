@@ -921,6 +921,85 @@ class OneConfigSentences(unittest.TestCase):
         self.assertEqual(self.texts_of(patched, path), ["Powered by OneConfig here"])
 
 
+class AccentColours(unittest.TestCase):
+    """OneConfig 1.12 keeps its Polyfrost-blue accent in a few classes as ARGB numbers."""
+
+    def class_with(self, *numbers):
+        pool, slots = b"", 1
+        for kind, value in numbers:
+            if kind == "int":
+                pool += b"\x03" + (value & 0xFFFFFFFF).to_bytes(4, "big")
+                slots += 1
+            elif kind == "long":
+                pool += b"\x05" + value.to_bytes(8, "big")
+                slots += 2
+            else:
+                raw = value.encode("utf-8")
+                pool += b"\x01" + len(raw).to_bytes(2, "big") + raw
+                slots += 1
+        return b"\xca\xfe\xba\xbe\x00\x00\x00\x41" + slots.to_bytes(2, "big") + pool
+
+    def test_the_blue_accent_numbers_become_orange_and_nothing_else_changes(self):
+        data = self.class_with(("utf8", "keep"), ("int", 0xFF2B4BFF), ("long", 0xFF405DFF), ("int", 0xFF3B54F6),
+                               ("long", 0xFF2F41E3), ("int", 0xFF123456), ("long", 5), ("utf8", "end"))
+
+        out = make_bundle._recolor_constants(data, make_bundle.ORANGE_ACCENT_ARGB)
+
+        self.assertEqual(len(out), len(data))
+        self.assertEqual(make_bundle._numeric_constants(out), [(3, 0xFFFF7A00), (5, 0xFFFF7A00), (3, 0xFFF26D00),
+                                                              (5, 0xFFE06400), (3, 0xFF123456), (5, 5)])
+        self.assertEqual(out[:10], data[:10])
+
+    def test_a_class_without_those_numbers_is_returned_as_it_is(self):
+        data = self.class_with(("int", 0xFF123456), ("utf8", "x"))
+
+        self.assertIs(make_bundle._recolor_constants(data, make_bundle.ORANGE_ACCENT_ARGB), data)
+
+    def test_something_that_is_not_a_class_is_left_alone(self):
+        self.assertEqual(make_bundle._recolor_constants(b"not a class", make_bundle.ORANGE_ACCENT_ARGB), b"not a class")
+
+    def jar_with_numbers(self, class_path, *numbers):
+        return jar_with({"id": "oneconfig", "name": "OneConfig"}, {class_path: self.class_with(*numbers)})
+
+    def test_the_accent_of_the_design_system_is_recoloured_in_unpinned_builds_only(self):
+        path = "org/polyfrost/design/ui/host/PolyAccent.class"
+        jar = self.jar_with_numbers(path, ("int", 0xFF2B4BFF))
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            unpinned = make_bundle.patch_zip(jar, "OrangeConfig", None, "oneconfig", strict=False)
+        pinned = make_bundle.patch_zip(jar, "OrangeConfig", None, "oneconfig", strict=True)
+
+        self.assertEqual(make_bundle._numeric_constants(read_entry(unpinned, path)), [(3, 0xFFFF7A00)])
+        self.assertEqual(make_bundle._numeric_constants(read_entry(pinned, path)), [(3, 0xFF2B4BFF)])
+
+    def string_class(self, text):
+        raw = text.encode("utf-8")
+        pool = b"\x01" + len(raw).to_bytes(2, "big") + raw + b"\x08\x00\x01"
+        return b"\xca\xfe\xba\xbe\x00\x00\x00\x41\x00\x03" + pool
+
+    def test_the_design_system_gets_the_same_theme_names_as_oneconfig(self):
+        # OneConfig stores the chosen theme by name and the design system defines the themes under their names:
+        # both sides must call "Polyfrosted Dark" the same thing.
+        design = "org/polyfrost/design/ui/ImplsKt.class"
+        internal = "org/polyfrost/oneconfig/internal/ThemeConfig.class"
+        jar = jar_with({"id": "oneconfig", "name": "OneConfig"},
+                       {design: self.string_class("Polyfrosted Dark"), internal: self.string_class("Polyfrosted Dark")})
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            patched = make_bundle.patch_zip(jar, "OrangeConfig", None, "oneconfig", strict=False)
+
+        self.assertIn(b"OrangeLava Dark", read_entry(patched, design))
+        self.assertIn(b"OrangeLava Dark", read_entry(patched, internal))
+
+    def test_a_pinned_build_leaves_the_design_system_alone(self):
+        design = "org/polyfrost/design/ui/ImplsKt.class"
+        jar = jar_with({"id": "oneconfig", "name": "OneConfig"}, {design: self.string_class("Polyfrosted Dark")})
+
+        patched = make_bundle.patch_zip(jar, "OrangeConfig", None, "oneconfig", strict=True)
+
+        self.assertNotIn(b"OrangeLava Dark", read_entry(patched, design))
+
+
 class ThemeColorReport(unittest.TestCase):
     def class_with(self, *constants):
         """A minimal class file whose constant pool holds the given ("int", v) / ("long", v) / ("utf8", text) entries."""
