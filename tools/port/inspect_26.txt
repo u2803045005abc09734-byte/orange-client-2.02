@@ -1,0 +1,14 @@
+# Queries for tools/port/inspect_mc.py (run in CI after the compile step, answers come back in the job log)
+pkg net.minecraft.client.gui
+find GuiGraphics
+find LightTexture
+find Lightmap
+find ColorProvider
+find BlockColor
+find Tint
+pkg net.fabricmc.fabric.api.client.rendering.v1
+pkg net.fabricmc.fabric.api.client.screen.v1
+javap net.fabricmc.fabric.api.client.screen.v1.ScreenEvents
+javap net.fabricmc.fabric.api.client.screen.v1.ScreenEvents$AfterRender
+javap net.minecraft.client.gui.GuiGraphicsExtractor
+javap net.minecraft.client.gui.screens.Screen

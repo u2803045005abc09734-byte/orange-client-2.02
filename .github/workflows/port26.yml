@@ -58,7 +58,17 @@ jobs:
           fi
 
       - name: Compile
+        id: compile
+        continue-on-error: true
         run: gradle -p port26 --no-daemon --stacktrace build
+
+      - name: Look things up in the Minecraft and Fabric API jars
+        if: always()
+        run: python3 -B tools/port/inspect_mc.py tools/port/inspect_26.txt
+
+      - name: Stop when the compile failed
+        if: steps.compile.outcome == 'failure'
+        run: exit 1
 
       - name: Show the jar
         if: always()
