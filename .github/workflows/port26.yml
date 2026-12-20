@@ -1,0 +1,76 @@
+name: Port core to 26.x (experiment)
+
+# Builds the core mod for Minecraft 26.x from the same source as the 1.21.11 build: the source is written in
+# intermediary names, tools/port/prepare_26.py rewrites it to Mojang names and sets up port26/, Gradle compiles it.
+# Runs only on the stage-c-26 branch, so it never touches the published bundle.
+
+on:
+  push:
+    branches: [stage-c-26]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: port26-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  port:
+    name: Core for ${{ matrix.mc }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mc: ["26.1.2"]
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: current
+
+      - name: Test the port tools
+        run: python3 -B tools/port/test_port.py
+
+      - name: Prepare the 26.x project
+        run: python3 -B tools/port/prepare_26.py --mc ${{ matrix.mc }}
+
+      - name: Show the remapped source
+        if: always()
+        shell: bash
+        run: |
+          if [ -d port26/src/main/java ]; then
+            find port26/src/main/java -name '*.java' | sort | while read -r f; do
+              echo "::group::${f#port26/src/main/java/}"
+              cat -n "$f"
+              echo "::endgroup::"
+            done
+          fi
+
+      - name: Compile
+        run: gradle -p port26 --no-daemon --stacktrace build
+
+      - name: Show the jar
+        if: always()
+        shell: bash
+        run: |
+          ls -la port26/build/libs || true
+          for j in port26/build/libs/*.jar; do [ -f "$j" ] && sha256sum "$j" && unzip -l "$j" | tail -5; done || true
+
+      - name: Upload the jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: orange-client-${{ matrix.mc }}
+          path: port26/build/libs/orange-client-${{ matrix.mc }}.jar
+          if-no-files-found: error
+          retention-days: 14

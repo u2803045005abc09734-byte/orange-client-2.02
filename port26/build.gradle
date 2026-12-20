@@ -1,0 +1,68 @@
+// The core mod for Minecraft 26.x. Not a fork: tools/port/prepare_26.py generates src/ (the main source remapped from
+// intermediary to Mojang names), libs/ and gradle.properties, then this file compiles it. 26.x is not obfuscated, so
+// the Loom plugin without remapping is used: no mappings line, plain implementation/compileOnly, jar instead of remapJar.
+plugins {
+    id 'net.fabricmc.fabric-loom' version "${loom_version}"
+}
+
+version = project.mod_version
+group = 'de.orange'
+
+base {
+    archivesName = "${project.archives_base_name}-${project.minecraft_version}"
+}
+
+repositories {
+    maven { url = 'https://maven.fabricmc.net/' }
+    mavenCentral()
+}
+
+dependencies {
+    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_api_version}"
+    // OneConfig and PolyCompose are only needed to compile against; the bundle ships them
+    compileOnly fileTree(dir: 'libs/oneconfig', include: ['*.jar'])
+    compileOnly 'org.jetbrains.kotlin:kotlin-stdlib:2.0.21'
+}
+
+java {
+    toolchain {
+        languageVersion = JavaLanguageVersion.of(25)
+    }
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 25
+    options.encoding = 'UTF-8'
+    // show every error of a failed port at once: each CI run is slow
+    options.compilerArgs += ['-Xmaxerrs', '1000', '-Xlint:none']
+}
+
+jar {
+    archiveVersion = ''
+}
+
+tasks.register('decodeOrangeBadge') {
+    def encodedBadge = file('src/main/resources/assets/orange/orange_badge.png.b64')
+    def outputBadge = file('src/main/resources/assets/orange/orange_badge.png')
+    def modMenuIcon = file('src/main/resources/assets/orange/icon.png')
+    inputs.file(encodedBadge)
+    outputs.files(outputBadge, modMenuIcon)
+    doLast {
+        def encoded = encodedBadge.getText('US-ASCII').replaceAll('\\s', '')
+        def pngBytes = java.util.Base64.getDecoder().decode(encoded)
+        outputBadge.bytes = pngBytes
+        modMenuIcon.bytes = pngBytes
+    }
+}
+
+processResources {
+    dependsOn tasks.named('decodeOrangeBadge')
+    filteringCharset = 'UTF-8'
+    exclude '**/*.png.b64'
+    inputs.property 'version', project.version
+    filesMatching('fabric.mod.json') {
+        expand 'version': project.version
+    }
+}
