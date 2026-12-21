@@ -13,6 +13,7 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import api_drift
 import mojang_map
+import prepare_26
 import remap_source
 
 TINY = "\n".join([
@@ -196,6 +197,31 @@ class RemapTreeTest(unittest.TestCase):
             args = ["--table", str(tmp / "table.json"), "--src", str(tmp / "src"), "--out", str(tmp / "out")]
             self.assertEqual(remap_source.main(args), 1)
             self.assertEqual(remap_source.main(args + ["--allow-unmapped"]), 0)
+
+
+class PatchTest(unittest.TestCase):
+    def run_patches(self, patches, text):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "patches_26.json").write_text(json.dumps(patches), encoding="utf-8")
+            java = tmp / "java"
+            (java / "de").mkdir(parents=True)
+            (java / "de" / "A.java").write_text(text, encoding="utf-8")
+            original, prepare_26.HERE = prepare_26.HERE, tmp
+            try:
+                prepare_26.apply_patches(java)
+            finally:
+                prepare_26.HERE = original
+            return (java / "de" / "A.java").read_text(encoding="utf-8")
+
+    def test_a_patch_replaces_its_text_once(self):
+        out = self.run_patches([{"file": "de/A.java", "old": "afterRender(x)", "new": "afterExtract(x)"}], "a.afterRender(x);\n")
+        self.assertEqual(out, "a.afterExtract(x);\n")
+
+    def test_a_patch_that_matches_nothing_or_twice_stops_the_build(self):
+        for text in ("nothing here\n", "afterRender(x) afterRender(x)\n"):
+            with self.assertRaises(SystemExit):
+                self.run_patches([{"file": "de/A.java", "old": "afterRender(x)", "new": "y"}], text)
 
 
 FAKE_NEW_MINECRAFT = {

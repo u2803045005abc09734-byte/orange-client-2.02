@@ -1,14 +1,9 @@
 # Queries for tools/port/inspect_mc.py (run in CI after the compile step, answers come back in the job log)
-pkg net.fabricmc.fabric.api.client.rendering.v1
-pkg net.fabricmc.fabric.api.client.screen.v1
-javap net.fabricmc.fabric.api.client.screen.v1.ScreenEvents
-javap net.fabricmc.fabric.api.client.rendering.v1.ColorProviderRegistry
-javap net.fabricmc.fabric.api.client.rendering.v1.BlockColorRegistry
-javap net.fabricmc.fabric.api.client.rendering.v1.BlockTintsFactory
-javap net.minecraft.client.color.block.BlockTintSource
-javap net.minecraft.client.color.block.BlockColors
-uses ambientLight
-calls net.minecraft.client.renderer.LightmapRenderStateExtractor ambientLight
-javap net.minecraft.client.renderer.LightmapRenderStateExtractor
-javap net.minecraft.client.renderer.Lightmap
-javap net.minecraft.client.renderer.state.LightmapRenderState
+javapp net.minecraft.client.Camera
+calls net.minecraft.client.Camera setRotation
+javapp net.minecraft.client.renderer.GameRenderer
+javapp net.minecraft.client.renderer.Lightmap
+calls net.minecraft.client.renderer.Lightmap ambientLight
+javap net.minecraft.client.gui.components.PlayerTabOverlay
+javap net.minecraft.client.gui.components.Renderable
+find Fov

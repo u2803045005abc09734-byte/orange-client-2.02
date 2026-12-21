@@ -120,10 +120,13 @@ def simple(name):
     return re.split(r"[/$]", name)[-1]
 
 
-def used_tokens(src):
-    """{token: [files that use it]} over every Java file of the source tree (intermediary names)."""
+def used_tokens(src, replaced=()):
+    """{token: [files that use it]} over every Java file of the source tree (intermediary names), except the files
+    (paths relative to src, with /) that the port replaces by its own version."""
     used = {}
     for path in sorted(Path(src).rglob("*.java")):
+        if path.relative_to(src).as_posix() in replaced:
+            continue
         for match in TOKEN.finditer(path.read_text(encoding="utf-8")):
             used.setdefault(match.group(0), set()).add(path.name)
     return used
@@ -191,7 +194,7 @@ def check_member(kind, token, entries, jar, rename, member_override, counts):
     return lines, suggestion
 
 
-def drift(table, sigs, src, jar, overrides=None):
+def drift(table, sigs, src, jar, overrides=None, replaced=()):
     """(report lines, suggested overrides) for the source in src against the jar."""
     overrides = overrides or {}
     class_over = overrides.get("classes", {})
@@ -201,7 +204,7 @@ def drift(table, sigs, src, jar, overrides=None):
     for key, new in class_over.items():
         if key in old_class:
             rename[old_class[key]] = new
-    used = used_tokens(src)
+    used = used_tokens(src, set(replaced))
     lines, suggestions = [], {"classes": {}, "methods": {}, "fields": {}}
 
     missing_classes = []
@@ -251,11 +254,15 @@ def main(argv=None):
     parser.add_argument("--jar", required=True)
     parser.add_argument("--overrides")
     parser.add_argument("--suggest")
+    parser.add_argument("--overlay", help="directory of files that replace source files; they are not checked")
     args = parser.parse_args(argv)
     table = json.loads(Path(args.table).read_text(encoding="utf-8"))
     sigs = json.loads(Path(args.sigs).read_text(encoding="utf-8"))
     overrides = json.loads(Path(args.overrides).read_text(encoding="utf-8")) if args.overrides else {}
-    lines, suggestions = drift(table, sigs, args.src, Jar(args.jar), overrides)
+    replaced = set()
+    if args.overlay and Path(args.overlay).is_dir():
+        replaced = {p.relative_to(args.overlay).as_posix() for p in Path(args.overlay).rglob("*.java")}
+    lines, suggestions = drift(table, sigs, args.src, Jar(args.jar), overrides, replaced)
     print("\n".join(lines))
     print("\nsuggested overrides (unique matches only, review before use):")
     print(json.dumps(suggestions, indent=2, sort_keys=True))

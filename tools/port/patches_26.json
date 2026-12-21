@@ -1,0 +1,20 @@
+[
+  {
+    "file": "de/orange/client/OrangeClient.java",
+    "why": "Fabric API: ScreenEvents.afterRender became afterExtract",
+    "old": "net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.afterRender(screen)",
+    "new": "net.fabricmc.fabric.api.client.screen.v1.ScreenEvents.afterExtract(screen)"
+  },
+  {
+    "file": "de/orange/client/OrangeClient.java",
+    "why": "Fabric API: ColorProviderRegistry is gone, BlockColorRegistry takes tint sources",
+    "old": "ColorProviderRegistry.BLOCK.register((state, view, pos, tint) -> OrangeCobwebConfig.rgb(), cobweb);",
+    "new": "net.fabricmc.fabric.api.client.rendering.v1.BlockColorRegistry.register(\n                java.util.List.of((net.minecraft.client.color.block.BlockTintSource) state -> OrangeCobwebConfig.rgb()), cobweb);"
+  },
+  {
+    "file": "de/orange/client/OrangeClient.java",
+    "why": "import of the removed class",
+    "old": "import net.fabricmc.fabric.api.client.rendering.v1.ColorProviderRegistry;\n",
+    "new": ""
+  }
+]

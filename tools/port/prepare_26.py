@@ -122,6 +122,23 @@ def build_table(version):
     return table
 
 
+def apply_patches(java):
+    """patches_26.json: [{"file": "de/orange/client/X.java", "old": text, "new": text, "why": ...}] applied to the
+    remapped source (so they are written in Mojang names). Each old text must occur exactly once."""
+    path = HERE / "patches_26.json"
+    if not path.exists():
+        return
+    for patch in json.loads(path.read_text(encoding="utf-8")):
+        target = java / patch["file"]
+        text = target.read_text(encoding="utf-8")
+        found = text.count(patch["old"])
+        if found != 1:
+            raise SystemExit(f"patch for {patch['file']} ({patch.get('why', '')}): the old text occurs {found} times, "
+                             f"expected once: {patch['old'][:100]!r}")
+        target.write_text(text.replace(patch["old"], patch["new"]), encoding="utf-8")
+        print("  patched:", patch["file"], "-", patch.get("why", ""))
+
+
 def remap_and_overlay(table):
     java = PROJECT / "src" / "main" / "java"
     shutil.rmtree(PROJECT / "src", ignore_errors=True)
@@ -132,6 +149,7 @@ def remap_and_overlay(table):
     print(f"remapped {count} files")
     for line in report.lines():
         print("  " + line)
+    apply_patches(java)
     overlay = PROJECT / "overlay" / "java"
     if overlay.is_dir():
         for path in sorted(overlay.rglob("*")):

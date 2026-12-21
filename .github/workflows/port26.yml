@@ -71,7 +71,7 @@ jobs:
           if [ -f "$jar" ]; then
             python3 -B tools/port/api_drift.py --table port26/build/table-1.21.11.json --sigs port26/build/table-1.21.11.sigs.json \
               --src src/main/java --jar "$jar" --overrides tools/port/overrides_26.json \
-              --suggest port26/build/overrides_suggestion.json
+              --overlay port26/overlay/java --suggest port26/build/overrides_suggestion.json
           else
             echo "no Minecraft jar at $jar"
           fi
