@@ -4,7 +4,9 @@
     "net/minecraft/class_765": "net/minecraft/client/renderer/Lightmap"
   },
   "methods": {
-    "method_25394": "extractRenderState"
+    "method_25394": "extractRenderState",
+    "method_51439": "text",
+    "method_51427": "item"
   },
   "fields": {}
 }

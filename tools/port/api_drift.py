@@ -182,7 +182,8 @@ def check_member(kind, token, entries, jar, rename, member_override, counts):
         all_members = [(c, m) for c in chain for m in jar.get(c)[key]]
         if any(m[0] == want_name and m[1] == want_desc for _, m in all_members):
             return [], None
-        same_desc = sorted({m[0] for _, m in all_members if m[1] == want_desc and not m[0].startswith(("<", "lambda$", "access$"))})
+        same_desc = sorted({m[0] for _, m in all_members if m[1] == want_desc and not m[0].startswith(("<", "lambda$", "access$"))},
+                           key=lambda n: -difflib.SequenceMatcher(None, want_name.lower(), n.lower()).ratio())
         same_name = sorted({m[1] for _, m in all_members if m[0] == want_name})
         lines.append(f"  {kind} {new_owner.replace('/', '.')}.{want_name} {want_desc}  ({token}, {counts})")
         if same_desc:

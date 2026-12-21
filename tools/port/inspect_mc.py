@@ -9,7 +9,8 @@ answers come back through the job log. One query per line, '#' starts a comment:
     find <text>        classes whose simple name contains the text (case-insensitive)
     pkg <package>      classes of a package, e.g. net.minecraft.client.gui
     javap <class>      public members of a class (javap -public), fully qualified, inner classes with $
-    javapp <class>     like javap, including protected and package-private members
+    javapp <class>     like javap, including private members
+    code <class> <text>    the bytecode of the methods of a class whose header contains the text
     uses <text>        Minecraft classes whose constant pool holds the text (a method or string they call or contain)
     calls <class> <text>   the methods of a class (javap -c -p) with the instructions that mention the text
 """
@@ -91,7 +92,7 @@ def main(argv):
             if not hits:
                 print("  (nothing)")
         elif kind in ("javap", "javapp"):
-            flag = "-public" if kind == "javap" else "-protected"
+            flag = "-public" if kind == "javap" else "-private"
             result = subprocess.run(["javap", flag, "-cp", classpath, arg], capture_output=True, text=True)
             print(result.stdout.rstrip() or result.stderr.rstrip())
         elif kind == "uses":
@@ -105,6 +106,17 @@ def main(argv):
             for name in hits[:60]:
                 print("  " + name.replace("/", "."))
             print("  (nothing)" if not hits else f"  {len(hits)} class(es)")
+        elif kind == "code":
+            target, _, text = arg.partition(" ")
+            result = subprocess.run(["javap", "-c", "-p", "-cp", classpath, target], capture_output=True, text=True)
+            show = False
+            for line in result.stdout.splitlines():
+                if re.match(r"^  \S", line):
+                    show = text in line
+                if show:
+                    print(line)
+            if not result.stdout:
+                print(result.stderr.rstrip())
         elif kind == "calls":
             target, _, text = arg.partition(" ")
             result = subprocess.run(["javap", "-c", "-p", "-cp", classpath, target], capture_output=True, text=True)
