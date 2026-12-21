@@ -112,10 +112,12 @@ def fetch_libs(mc):
 
 def build_table(version):
     tiny, proguard = mojang_map.download(version)
-    table = mojang_map.build(tiny, proguard)
+    table = mojang_map.build(tiny, proguard, signatures=True)
+    sigs = {"msig": table.pop("msig"), "fsig": table.pop("fsig")}
     path = PROJECT / "build" / f"table-{version}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(table, sort_keys=True), encoding="utf-8")
+    path.with_suffix(".sigs.json").write_text(json.dumps(sigs, sort_keys=True), encoding="utf-8")
     print(f"mapping {version}: {len(table['classes'])} classes, {len(table['methods'])} methods, {len(table['fields'])} fields")
     return table
 

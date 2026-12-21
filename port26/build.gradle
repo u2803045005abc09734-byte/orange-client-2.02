@@ -43,6 +43,15 @@ jar {
     archiveVersion = ''
 }
 
+// tools/port/inspect_mc.py reads this to look only into the jars the compile really used
+tasks.register('printCompileClasspath') {
+    doLast {
+        def out = layout.buildDirectory.file('compile-classpath.txt').get().asFile
+        out.parentFile.mkdirs()
+        out.text = configurations.compileClasspath.files.collect { it.absolutePath }.join('\n') + '\n'
+    }
+}
+
 tasks.register('decodeOrangeBadge') {
     def encodedBadge = file('src/main/resources/assets/orange/orange_badge.png.b64')
     def outputBadge = file('src/main/resources/assets/orange/orange_badge.png')

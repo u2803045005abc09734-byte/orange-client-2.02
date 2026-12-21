@@ -53,6 +53,16 @@ def _descriptor(java_type, to_official):
     return "[" * dims + base
 
 
+def _mojang_descriptor(java_type):
+    """JVM descriptor of a Java type as Mojang's file writes it (Mojang class names stay Mojang class names)."""
+    dims = 0
+    while java_type.endswith("[]"):
+        dims += 1
+        java_type = java_type[:-2]
+    base = PRIMITIVES.get(java_type) or "L" + java_type.replace(".", "/") + ";"
+    return "[" * dims + base
+
+
 def parse_proguard(text):
     """Mojang's client.txt: ({mojang class: official class}, [(mojang class, kind, mojang name, parameter types,
     return/field type, official name)])."""
@@ -81,9 +91,11 @@ def parse_proguard(text):
     return to_official, members
 
 
-def build(tiny_text, proguard_text):
+def build(tiny_text, proguard_text, signatures=False):
     """{"classes": {intermediary internal name: Mojang internal name},
-        "methods": {intermediary name: [Mojang name, ...]}, "fields": {...}}"""
+        "methods": {intermediary name: [Mojang name, ...]}, "fields": {...}}
+    With signatures=True the result also has "msig" and "fsig": {intermediary name: [[owner, Mojang name, descriptor]]}
+    in Mojang names, which api_drift.py uses to look for a member that was renamed in a newer Minecraft version."""
     official_to_inter, inter_methods, inter_fields = parse_tiny(tiny_text)
     to_official, members = parse_proguard(proguard_text)
     classes = {}
@@ -92,21 +104,29 @@ def build(tiny_text, proguard_text):
         if inter:
             classes[inter] = mojang.replace(".", "/")
     methods, fields = {}, {}
+    msig, fsig = {}, {}
     for owner, kind, name, params, type_, official_name in members:
         official_owner = to_official[owner].replace(".", "/")
         if kind == "m":
             desc = "(" + "".join(_descriptor(p, to_official) for p in params) + ")" + _descriptor(type_, to_official)
             inter = inter_methods.get((official_owner, official_name, desc))
-            table = methods
+            table, sigs = methods, msig
+            mojang_desc = "(" + "".join(_mojang_descriptor(p) for p in params) + ")" + _mojang_descriptor(type_)
         else:
             desc = _descriptor(type_, to_official)
             inter = inter_fields.get((official_owner, official_name, desc))
-            table = fields
+            table, sigs = fields, fsig
+            mojang_desc = _mojang_descriptor(type_)
         if inter and inter != name:
             names = table.setdefault(inter, [])
             if name not in names:
                 names.append(name)
-    return {"classes": classes, "methods": methods, "fields": fields}
+        if inter and signatures:
+            sigs.setdefault(inter, []).append([owner.replace(".", "/"), name, mojang_desc])
+    result = {"classes": classes, "methods": methods, "fields": fields}
+    if signatures:
+        result["msig"], result["fsig"] = msig, fsig
+    return result
 
 
 def _get(url):
@@ -136,9 +156,12 @@ def main(argv):
     else:
         print(__doc__)
         return 2
-    table = build(tiny, proguard)
+    table = build(tiny, proguard, signatures=True)
+    sigs = {"msig": table.pop("msig"), "fsig": table.pop("fsig")}
     with open(out, "w", encoding="utf-8") as handle:
         json.dump(table, handle, indent=0, sort_keys=True)
+    with open(out + ".sigs", "w", encoding="utf-8") as handle:
+        json.dump(sigs, handle, sort_keys=True)
     print(f"{len(table['classes'])} classes, {len(table['methods'])} methods, {len(table['fields'])} fields -> {out}")
     return 0
 

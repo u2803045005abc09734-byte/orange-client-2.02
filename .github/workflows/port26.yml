@@ -62,9 +62,23 @@ jobs:
         continue-on-error: true
         run: gradle -p port26 --no-daemon --stacktrace build
 
+      - name: Which classes and methods of 1.21.11 are gone in ${{ matrix.mc }}
+        if: always()
+        shell: bash
+        run: |
+          gradle -p port26 --no-daemon -q printCompileClasspath || true
+          jar="$HOME/.gradle/caches/fabric-loom/${{ matrix.mc }}/minecraft-client.jar"
+          if [ -f "$jar" ]; then
+            python3 -B tools/port/api_drift.py --table port26/build/table-1.21.11.json --sigs port26/build/table-1.21.11.sigs.json \
+              --src src/main/java --jar "$jar" --overrides tools/port/overrides_26.json \
+              --suggest port26/build/overrides_suggestion.json
+          else
+            echo "no Minecraft jar at $jar"
+          fi
+
       - name: Look things up in the Minecraft and Fabric API jars
         if: always()
-        run: python3 -B tools/port/inspect_mc.py tools/port/inspect_26.txt
+        run: python3 -B tools/port/inspect_mc.py tools/port/inspect_26.txt --mc ${{ matrix.mc }}
 
       - name: Stop when the compile failed
         if: steps.compile.outcome == 'failure'

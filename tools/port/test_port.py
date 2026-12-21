@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Tests for the intermediary -> Mojang source port tools (no network: the mapping files are small fakes)."""
 import json
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import api_drift
 import mojang_map
 import remap_source
 
@@ -192,6 +196,116 @@ class RemapTreeTest(unittest.TestCase):
             args = ["--table", str(tmp / "table.json"), "--src", str(tmp / "src"), "--out", str(tmp / "out")]
             self.assertEqual(remap_source.main(args), 1)
             self.assertEqual(remap_source.main(args + ["--allow-unmapped"]), 0)
+
+
+FAKE_NEW_MINECRAFT = {
+    "net/minecraft/client/gui/Font.java": "package net.minecraft.client.gui; public class Font {}",
+    "net/minecraft/client/gui/GuiGraphicsExtractor.java": """package net.minecraft.client.gui;
+        public class GuiGraphicsExtractor {
+            public void text(Font font, String text, int x, int y, int color, boolean shadow) {}
+            public void fill(int a, int b, int c, int d, int e) {}
+        }""",
+    "net/minecraft/client/gui/components/Renderable.java": """package net.minecraft.client.gui.components;
+        public interface Renderable {
+            void extractRenderState(net.minecraft.client.gui.GuiGraphicsExtractor g, int a, int b, float c);
+        }""",
+    "net/minecraft/client/gui/screens/Screen.java": """package net.minecraft.client.gui.screens;
+        public abstract class Screen implements net.minecraft.client.gui.components.Renderable {
+            public int width;
+            public int guiWidth() { return width; }
+        }""",
+    "net/minecraft/client/renderer/Lightmap.java": "package net.minecraft.client.renderer; public class Lightmap {}",
+}
+
+OLD_TABLE = {
+    "classes": {
+        "net/minecraft/class_332": "net/minecraft/client/gui/GuiGraphics",
+        "net/minecraft/class_327": "net/minecraft/client/gui/Font",
+        "net/minecraft/class_437": "net/minecraft/client/gui/screens/Screen",
+        "net/minecraft/class_765": "net/minecraft/client/renderer/LightTexture",
+    },
+    "methods": {}, "fields": {},
+}
+OLD_SIGS = {
+    "msig": {
+        "method_51433": [["net/minecraft/client/gui/GuiGraphics", "drawString",
+                          "(Lnet/minecraft/client/gui/Font;Ljava/lang/String;IIIZ)V"]],
+        "method_25394": [["net/minecraft/client/gui/screens/Screen", "render",
+                          "(Lnet/minecraft/client/gui/GuiGraphics;IIF)V"]],
+        "method_25368": [["net/minecraft/client/gui/screens/Screen", "gone",
+                          "()V"]],
+    },
+    "fsig": {"field_22789": [["net/minecraft/client/gui/screens/Screen", "width", "I"]]},
+}
+
+
+@unittest.skipUnless(shutil.which("javac"), "needs a JDK to build a fake Minecraft jar")
+class ApiDriftTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        root = Path(cls.tmp.name)
+        sources = []
+        for name, text in FAKE_NEW_MINECRAFT.items():
+            path = root / "src" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            sources.append(str(path))
+        subprocess.run(["javac", "-d", str(root / "classes")] + sources, check=True, capture_output=True)
+        cls.jar_path = root / "new.jar"
+        with zipfile.ZipFile(cls.jar_path, "w") as archive:
+            for path in sorted((root / "classes").rglob("*.class")):
+                archive.write(path, path.relative_to(root / "classes").as_posix())
+        (root / "mod").mkdir()
+        (root / "mod" / "A.java").write_text(
+            "class A { class_332 g; class_327 f; class_437 s; class_765 l; void m() { g.method_51433(); s.method_25394();"
+            " s.method_25368(); int w = s.field_22789; } }\n", encoding="utf-8")
+        cls.src = root / "mod"
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def test_class_file_parser_reads_members_and_supertypes(self):
+        jar = api_drift.Jar(self.jar_path)
+        info = jar.get("net/minecraft/client/gui/screens/Screen")
+        self.assertEqual(info["super"], "java/lang/Object")
+        self.assertEqual(info["interfaces"], ["net/minecraft/client/gui/components/Renderable"])
+        self.assertIn(("guiWidth", "()I", 1), info["methods"])
+        self.assertIn(("width", "I", 1), info["fields"])
+        self.assertEqual(jar.chain("net/minecraft/client/gui/screens/Screen"),
+                         ["net/minecraft/client/gui/screens/Screen", "net/minecraft/client/gui/components/Renderable"])
+
+    def test_a_renamed_class_is_found_by_its_name(self):
+        lines, suggestions = api_drift.drift(OLD_TABLE, OLD_SIGS, self.src, api_drift.Jar(self.jar_path))
+        text = "\n".join(lines)
+        self.assertIn("class net.minecraft.client.gui.GuiGraphics (class_332) is gone", text)
+        self.assertEqual(suggestions["classes"]["net/minecraft/class_332"], "net/minecraft/client/gui/GuiGraphicsExtractor")
+        self.assertIn("class net.minecraft.client.renderer.LightTexture (class_765) is gone", text)
+        self.assertIn("net.minecraft.client.renderer.Lightmap", text)
+        self.assertNotIn("class net.minecraft.client.gui.Font (class_327) is gone", text)
+
+    def test_members_are_checked_against_the_renamed_class(self):
+        overrides = {"classes": {"net/minecraft/class_332": "net/minecraft/client/gui/GuiGraphicsExtractor"}}
+        lines, suggestions = api_drift.drift(OLD_TABLE, OLD_SIGS, self.src, api_drift.Jar(self.jar_path), overrides)
+        text = "\n".join(lines)
+        self.assertIn("same signature, other name: text", text)
+        self.assertEqual(suggestions["methods"]["method_51433"], "text")
+        # Screen.render(GuiGraphics, ...) is looked up with the new GuiGraphicsExtractor in its signature
+        self.assertEqual(suggestions["methods"]["method_25394"], "extractRenderState")
+        # a method nothing in the new class resembles is reported without a suggestion
+        self.assertIn("Screen.gone ()V", text)
+        self.assertNotIn("method_25368", json.dumps(suggestions))
+        # members that still exist are not reported
+        self.assertNotIn("field_22789", text)
+
+    def test_overrides_for_members_are_honoured(self):
+        overrides = {"classes": {"net/minecraft/class_332": "net/minecraft/client/gui/GuiGraphicsExtractor"},
+                     "methods": {"method_51433": "text", "method_25394": "extractRenderState", "method_25368": "guiWidth"}}
+        lines, _ = api_drift.drift(OLD_TABLE, OLD_SIGS, self.src, api_drift.Jar(self.jar_path), overrides)
+        text = "\n".join(lines)
+        self.assertNotIn("method_51433", text)
+        self.assertNotIn("method_25394", text)
 
 
 if __name__ == "__main__":

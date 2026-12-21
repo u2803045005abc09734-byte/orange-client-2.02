@@ -10,6 +10,8 @@ answers come back through the job log. One query per line, '#' starts a comment:
     pkg <package>      classes of a package, e.g. net.minecraft.client.gui
     javap <class>      public members of a class (javap -public), fully qualified, inner classes with $
     javapp <class>     like javap, including protected and package-private members
+    uses <text>        Minecraft classes whose constant pool holds the text (a method or string they call or contain)
+    calls <class> <text>   the methods of a class (javap -c -p) with the instructions that mention the text
 """
 import re
 import subprocess
@@ -45,9 +47,24 @@ def index(jars):
     return classes, useful
 
 
+def jars_for(argv):
+    """The jars of the compile classpath (port26/build/compile-classpath.txt) plus the Minecraft jar of --mc; without
+    them every jar in the Gradle caches, which may include older Minecraft or Fabric API versions."""
+    options = dict(zip(argv[2::2], argv[3::2]))
+    listed = Path(options.get("--classpath", "port26/build/compile-classpath.txt"))
+    jars = []
+    if listed.exists():
+        jars = [Path(l.strip()) for l in listed.read_text(encoding="utf-8").splitlines() if l.strip().endswith(".jar")]
+    if "--mc" in options:
+        jar = Path.home() / ".gradle" / "caches" / "fabric-loom" / options["--mc"] / "minecraft-client.jar"
+        if jar.exists() and jar not in jars:
+            jars.append(jar)
+    return [j for j in jars if j.exists()] or find_jars()
+
+
 def main(argv):
     queries = [l.strip() for l in Path(argv[1]).read_text(encoding="utf-8").splitlines()]
-    classes, useful = index(find_jars())
+    classes, useful = index(jars_for(argv))
     minecraft = [j for j in useful if any(n == "net/minecraft/client/Minecraft" for n, jar in classes.items() if jar == j)]
     print(f"{len(classes)} classes in {len(useful)} jars; Minecraft jar: {[str(j) for j in minecraft]}")
     classpath = ":".join(str(j) for j in useful)
@@ -77,6 +94,32 @@ def main(argv):
             flag = "-public" if kind == "javap" else "-protected"
             result = subprocess.run(["javap", flag, "-cp", classpath, arg], capture_output=True, text=True)
             print(result.stdout.rstrip() or result.stderr.rstrip())
+        elif kind == "uses":
+            needle = arg.encode("utf-8")
+            hits = []
+            for jar in minecraft:
+                with zipfile.ZipFile(jar) as archive:
+                    for name, owner in sorted(classes.items()):
+                        if owner == jar and name.startswith("net/minecraft/client/") and needle in archive.read(name + ".class"):
+                            hits.append(name)
+            for name in hits[:60]:
+                print("  " + name.replace("/", "."))
+            print("  (nothing)" if not hits else f"  {len(hits)} class(es)")
+        elif kind == "calls":
+            target, _, text = arg.partition(" ")
+            result = subprocess.run(["javap", "-c", "-p", "-cp", classpath, target], capture_output=True, text=True)
+            header = None
+            shown = False
+            for line in result.stdout.splitlines():
+                if re.match(r"^  \S.*\);?$|^  \S.*;$", line) and not line.startswith("   "):
+                    header, shown = line, False
+                elif text in line:
+                    if header and not shown:
+                        print(header)
+                        shown = True
+                    print("    " + line.strip())
+            if not result.stdout:
+                print(result.stderr.rstrip())
         else:
             print("  unknown query")
     return 0
