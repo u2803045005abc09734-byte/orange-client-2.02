@@ -1,7 +1,1 @@
 # Queries for tools/port/inspect_mc.py (run in CI after the compile step, answers come back in the job log)
-code net.minecraft.client.Camera calculateFov
-calls net.minecraft.client.gui.Gui isLocalServer
-resfind lightmap
-res shaders/core/lightmap.fsh
-javapp net.minecraft.client.renderer.LightmapRenderStateExtractor
-javapp net.minecraft.client.renderer.state.LightmapRenderState

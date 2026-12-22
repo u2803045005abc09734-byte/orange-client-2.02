@@ -23,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        mc: ["26.1.2"]
+        mc: ["26.1.2", "26.2", "26.3", "26.4"]
     steps:
       - name: Checkout Repository
         uses: actions/checkout@v4
@@ -48,7 +48,8 @@ jobs:
       - name: Compile
         id: compile
         continue-on-error: true
-        run: gradle -p port26 --no-daemon --stacktrace build
+        # Maven Central sometimes answers "429 Too Many Requests" to the shared runners: try once more later
+        run: gradle -p port26 --no-daemon --stacktrace build || { sleep 120; gradle -p port26 --no-daemon --stacktrace build; }
 
       - name: Show the remapped source
         if: steps.compile.outcome == 'failure'
