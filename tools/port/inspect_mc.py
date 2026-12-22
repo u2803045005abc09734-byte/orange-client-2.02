@@ -13,6 +13,7 @@ answers come back through the job log. One query per line, '#' starts a comment:
     code <class> <text>    the bytecode of the methods of a class whose header contains the text
     uses <text>        Minecraft classes whose constant pool holds the text (a method or string they call or contain)
     calls <class> <text>   the methods of a class (javap -c -p) with the instructions that mention the text
+    grep <class> <regex>   lines of javap -p of a class that match the regular expression
     resfind <text>     resource files (not classes) in the jars whose path contains the text
     res <text>         the content of up to three such files (shaders, json, ...)
 """
@@ -134,6 +135,13 @@ def main(argv):
                     print("    " + line.strip())
             if not result.stdout:
                 print(result.stderr.rstrip())
+        elif kind == "grep":
+            target, _, pattern = arg.partition(" ")
+            result = subprocess.run(["javap", "-p", "-cp", classpath, target], capture_output=True, text=True)
+            hits = [l.strip() for l in result.stdout.splitlines() if re.search(pattern or ".", l)]
+            for line in hits[:120]:
+                print("  " + line)
+            print(result.stderr.rstrip() if not result.stdout else f"  ({len(hits)} line(s))")
         elif kind in ("resfind", "res"):
             hits = []
             for jar in useful:

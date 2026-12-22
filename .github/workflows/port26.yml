@@ -51,18 +51,6 @@ jobs:
         # Maven Central sometimes answers "429 Too Many Requests" to the shared runners: try once more later
         run: gradle -p port26 --no-daemon --stacktrace build || { sleep 120; gradle -p port26 --no-daemon --stacktrace build; }
 
-      - name: Show the remapped source
-        if: steps.compile.outcome == 'failure'
-        shell: bash
-        run: |
-          if [ -d port26/src/main/java ]; then
-            find port26/src/main/java -name '*.java' | sort | while read -r f; do
-              echo "::group::${f#port26/src/main/java/}"
-              cat -n "$f"
-              echo "::endgroup::"
-            done
-          fi
-
       - name: Which classes and methods of 1.21.11 are gone in ${{ matrix.mc }}
         if: always()
         shell: bash
@@ -70,9 +58,11 @@ jobs:
           gradle -p port26 --no-daemon -q printCompileClasspath || true
           jar="$HOME/.gradle/caches/fabric-loom/${{ matrix.mc }}/minecraft-client.jar"
           if [ -f "$jar" ]; then
+            overlays=()
+            while read -r dir; do overlays+=(--overlay "$dir"); done < port26/build/overlays.txt
             python3 -B tools/port/api_drift.py --table port26/build/table-1.21.11.json --sigs port26/build/table-1.21.11.sigs.json \
-              --src src/main/java --jar "$jar" --overrides tools/port/overrides_26.json \
-              --overlay port26/overlay/java --suggest port26/build/overrides_suggestion.json
+              --src src/main/java --jar "$jar" --overrides port26/build/overrides.json \
+              "${overlays[@]}" --suggest port26/build/overrides_suggestion.json
           else
             echo "no Minecraft jar at $jar"
           fi

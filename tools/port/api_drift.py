@@ -255,14 +255,16 @@ def main(argv=None):
     parser.add_argument("--jar", required=True)
     parser.add_argument("--overrides")
     parser.add_argument("--suggest")
-    parser.add_argument("--overlay", help="directory of files that replace source files; they are not checked")
+    parser.add_argument("--overlay", action="append", default=[],
+                        help="directory of files that replace source files; they are not checked (repeatable)")
     args = parser.parse_args(argv)
     table = json.loads(Path(args.table).read_text(encoding="utf-8"))
     sigs = json.loads(Path(args.sigs).read_text(encoding="utf-8"))
     overrides = json.loads(Path(args.overrides).read_text(encoding="utf-8")) if args.overrides else {}
     replaced = set()
-    if args.overlay and Path(args.overlay).is_dir():
-        replaced = {p.relative_to(args.overlay).as_posix() for p in Path(args.overlay).rglob("*.java")}
+    for overlay in args.overlay:
+        if Path(overlay).is_dir():
+            replaced |= {p.relative_to(overlay).as_posix() for p in Path(overlay).rglob("*.java")}
     lines, suggestions = drift(table, sigs, args.src, Jar(args.jar), overrides, replaced)
     print("\n".join(lines))
     print("\nsuggested overrides (unique matches only, review before use):")

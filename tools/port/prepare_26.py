@@ -11,6 +11,10 @@ Needs network access (Fabric Maven, Mojang, Modrinth), so it runs in CI. Steps:
   5. resources       src/main/resources (without the mod json and mixin configs) + generated fabric.mod.json and one
                      mixin config for the port whose mixins are all optional, so a mixin that finds nothing to hook
                      into on this Minecraft version is skipped instead of stopping the game
+
+What differs between the 26.x versions is kept in layers: the files with the suffix _26 apply to all of them, those
+with the suffix of a version (overrides_26.2.json, patches_26.3.json, skip_mixins_26.4.txt, port26/layers/26.2/java)
+from that version on, in ascending order.
 """
 import argparse
 import io
@@ -122,50 +126,96 @@ def build_table(version):
     return table
 
 
-def apply_patches(java):
-    """patches_26.json: [{"file": "de/orange/client/X.java", "old": text, "new": text, "why": ...}] applied to the
-    remapped source (so they are written in Mojang names). Each old text must occur exactly once."""
-    path = HERE / "patches_26.json"
-    if not path.exists():
-        return
-    for patch in json.loads(path.read_text(encoding="utf-8")):
-        target = java / patch["file"]
-        text = target.read_text(encoding="utf-8")
-        found = text.count(patch["old"])
-        if found != 1:
-            raise SystemExit(f"patch for {patch['file']} ({patch.get('why', '')}): the old text occurs {found} times, "
-                             f"expected once: {patch['old'][:100]!r}")
-        target.write_text(text.replace(patch["old"], patch["new"]), encoding="utf-8")
-        print("  patched:", patch["file"], "-", patch.get("why", ""))
+VERSION = r"26\.\d+(?:\.\d+)?"
 
 
-def remap_and_overlay(table):
+def version_key(version):
+    return tuple(int(part) for part in version.split("."))
+
+
+def layers_for(mc):
+    """The version layers that apply to mc, oldest first: every version up to mc that has a file or folder of its own."""
+    names = set()
+    folder = PROJECT / "layers"
+    if folder.is_dir():
+        names |= {p.name for p in folder.iterdir() if p.is_dir()}
+    for path in HERE.iterdir():
+        match = re.search(rf"_({VERSION})\.(?:json|txt)$", path.name)
+        if match:
+            names.add(match.group(1))
+    if mc is None:
+        return []
+    return sorted((n for n in names if re.fullmatch(VERSION, n) and version_key(n) <= version_key(mc)), key=version_key)
+
+
+def _layered(stem, extension, mc):
+    return [p for p in (HERE / f"{stem}_{layer}.{extension}" for layer in ["26"] + layers_for(mc)) if p.exists()]
+
+
+def load_overrides(mc):
+    merged = {"classes": {}, "methods": {}, "fields": {}}
+    for path in _layered("overrides", "json", mc):
+        data = json.loads(path.read_text(encoding="utf-8"))
+        for section in merged:
+            merged[section].update(data.get(section, {}))
+    return merged
+
+
+def apply_patches(java, mc=None):
+    """patches_26*.json: [{"file": "de/orange/client/X.java", "old": text, "new": text, "why": ..., "count": n}] applied
+    to the remapped source (so they are written in Mojang names). The old text must occur exactly count times (1
+    when it is not given), so a change in the source that the patch does not expect stops the build."""
+    for path in _layered("patches", "json", mc):
+        for patch in json.loads(path.read_text(encoding="utf-8")):
+            target = java / patch["file"]
+            text = target.read_text(encoding="utf-8")
+            found, wanted = text.count(patch["old"]), patch.get("count", 1)
+            if found != wanted:
+                raise SystemExit(f"{path.name}: patch for {patch['file']} ({patch.get('why', '')}): the old text occurs "
+                                 f"{found} times, expected {wanted}: {patch['old'][:100]!r}")
+            target.write_text(text.replace(patch["old"], patch["new"]), encoding="utf-8")
+            print("  patched:", patch["file"], "-", patch.get("why", ""))
+
+
+def overlay_dirs(mc):
+    """Folders whose files replace remapped source files, later ones win."""
+    folders = [PROJECT / "overlay" / "java"] + [PROJECT / "layers" / layer / "java" for layer in layers_for(mc)]
+    return [f for f in folders if f.is_dir()]
+
+
+def skipped_mixins(mc):
+    names = set()
+    for path in _layered("skip_mixins", "txt", mc):
+        names |= {l.strip() for l in path.read_text(encoding="utf-8").splitlines() if l.strip() and not l.startswith("#")}
+    return names
+
+
+def remap_and_overlay(table, mc):
     java = PROJECT / "src" / "main" / "java"
     shutil.rmtree(PROJECT / "src", ignore_errors=True)
-    overrides_path = HERE / "overrides_26.json"
-    overrides = json.loads(overrides_path.read_text(encoding="utf-8")) if overrides_path.exists() else {}
+    overrides = load_overrides(mc)
+    (PROJECT / "build").mkdir(parents=True, exist_ok=True)
+    (PROJECT / "build" / "overrides.json").write_text(json.dumps(overrides, indent=2) + "\n", encoding="utf-8")
+    print("layers:", ", ".join(layers_for(mc)) or "(base only)")
     report = remap_source.Report()
     count = remap_source.remap_tree(ROOT / "src" / "main" / "java", java, remap_source.Table(table, overrides), report)
     print(f"remapped {count} files")
     for line in report.lines():
         print("  " + line)
-    apply_patches(java)
-    overlay = PROJECT / "overlay" / "java"
-    if overlay.is_dir():
+    apply_patches(java, mc)
+    for overlay in overlay_dirs(mc):
         for path in sorted(overlay.rglob("*")):
             if path.is_file():
                 target = java / path.relative_to(overlay)
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(path, target)
-                print("  overlay:", path.relative_to(overlay))
-    skip_path = HERE / "skip_mixins_26.txt"
-    skipped = set()
-    if skip_path.exists():
-        skipped = {l.strip() for l in skip_path.read_text(encoding="utf-8").splitlines() if l.strip() and not l.startswith("#")}
-        for name in skipped:
-            for path in java.rglob(f"{name}.java"):
-                path.unlink()
-                print("  mixin left out:", name)
+                print("  overlay:", path.relative_to(PROJECT))
+    (PROJECT / "build" / "overlays.txt").write_text("".join(f"{d}\n" for d in overlay_dirs(mc)), encoding="utf-8")
+    skipped = skipped_mixins(mc)
+    for name in sorted(skipped):
+        for path in java.rglob(f"{name}.java"):
+            path.unlink()
+            print("  mixin left out:", name)
     return skipped
 
 
@@ -212,7 +262,7 @@ def main(argv=None):
     write_properties(args.mc, args.loom)
     ids = fetch_libs(args.mc)
     table = build_table(args.table_version)
-    skipped = remap_and_overlay(table)
+    skipped = remap_and_overlay(table, args.mc)
     write_resources(ids, skipped)
     return 0
 

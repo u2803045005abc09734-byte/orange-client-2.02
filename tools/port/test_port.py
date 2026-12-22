@@ -226,6 +226,41 @@ class PatchTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.run_patches([{"file": "de/A.java", "old": "afterRender(x)", "new": "y"}], text)
 
+    def test_a_patch_may_say_how_often_its_text_occurs(self):
+        patches = [{"file": "de/A.java", "old": ".screen", "new": ".gui.screen()", "count": 2}]
+        self.assertEqual(self.run_patches(patches, "a.screen b.screen\n"), "a.gui.screen() b.gui.screen()\n")
+        with self.assertRaises(SystemExit):
+            self.run_patches(patches, "a.screen\n")
+
+
+class LayerTest(unittest.TestCase):
+    def test_layers_apply_from_their_version_on_and_later_ones_win(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp = Path(tmp)
+            (tmp / "tools").mkdir()
+            (tmp / "project" / "layers" / "26.3" / "java").mkdir(parents=True)
+            (tmp / "project" / "overlay" / "java").mkdir(parents=True)
+            for name, data in (("26", {"methods": {"method_1": "a", "method_2": "a"}}),
+                               ("26.2", {"methods": {"method_2": "b"}}), ("26.4", {"methods": {"method_2": "d"}})):
+                (tmp / "tools" / f"overrides_{name}.json").write_text(json.dumps(data), encoding="utf-8")
+            (tmp / "tools" / "skip_mixins_26.2.txt").write_text("# comment\nOldMixin\n", encoding="utf-8")
+            original = prepare_26.HERE, prepare_26.PROJECT
+            prepare_26.HERE, prepare_26.PROJECT = tmp / "tools", tmp / "project"
+            try:
+                self.assertEqual(prepare_26.layers_for("26.1.2"), [])
+                self.assertEqual(prepare_26.layers_for("26.3"), ["26.2", "26.3"])
+                self.assertEqual(prepare_26.layers_for("26.4"), ["26.2", "26.3", "26.4"])
+                self.assertEqual(prepare_26.load_overrides("26.1.2")["methods"], {"method_1": "a", "method_2": "a"})
+                self.assertEqual(prepare_26.load_overrides("26.3")["methods"], {"method_1": "a", "method_2": "b"})
+                self.assertEqual(prepare_26.load_overrides("26.4")["methods"]["method_2"], "d")
+                self.assertEqual(prepare_26.skipped_mixins("26.1.2"), set())
+                self.assertEqual(prepare_26.skipped_mixins("26.4"), {"OldMixin"})
+                self.assertEqual(prepare_26.overlay_dirs("26.2"), [tmp / "project" / "overlay" / "java"])
+                self.assertEqual(prepare_26.overlay_dirs("26.3"),
+                                 [tmp / "project" / "overlay" / "java", tmp / "project" / "layers" / "26.3" / "java"])
+            finally:
+                prepare_26.HERE, prepare_26.PROJECT = original
+
 
 FAKE_NEW_MINECRAFT = {
     "net/minecraft/client/gui/Font.java": "package net.minecraft.client.gui; public class Font {}",

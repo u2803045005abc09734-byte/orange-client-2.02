@@ -1,1 +1,22 @@
 # Queries for tools/port/inspect_mc.py (run in CI after the compile step, answers come back in the job log)
+grep net.minecraft.client.Minecraft [Ss]creen|[Gg]ui\b|Hud
+grep net.minecraft.client.gui.Gui [Ss]creen|Hud|hud|Tab|[Hh]ide
+find Hud
+grep net.minecraft.client.gui.Hud Tab|LocalServer|[Hh]ide|render|extract
+grep net.minecraft.client.Options hide|[Gg]ui
+grep net.minecraft.client.renderer.LevelRenderer [Rr]eset|[Cc]hanged|[Ii]nvalidat|[Rr]eload|[Dd]irty|allChanged
+grep net.minecraft.client.renderer.ScreenEffectRenderer .
+find ItemInHand
+find FirstPerson
+uses renderArmWithItem
+uses submitArmWithItem
+pkg net.minecraft.client.renderer.texture
+find Texture
+grep net.minecraft.client.renderer.texture.TextureManager register|release
+pkg net.minecraft.client.renderer.pipeline
+find GuiPipeline
+grep net.minecraft.client.gui.GuiGraphicsExtractor blit|mouse|submit
+grep net.minecraft.client.gui.screens.Screen extract|mouse|render
+grep net.fabricmc.fabric.api.client.screen.v1.ScreenEvents .
+javap net.fabricmc.fabric.api.client.screen.v1.ScreenEvents$AfterExtract
+javap com.mojang.blaze3d.platform.InputConstants
