@@ -13,6 +13,8 @@ answers come back through the job log. One query per line, '#' starts a comment:
     code <class> <text>    the bytecode of the methods of a class whose header contains the text
     uses <text>        Minecraft classes whose constant pool holds the text (a method or string they call or contain)
     calls <class> <text>   the methods of a class (javap -c -p) with the instructions that mention the text
+    resfind <text>     resource files (not classes) in the jars whose path contains the text
+    res <text>         the content of up to three such files (shaders, json, ...)
 """
 import re
 import subprocess
@@ -132,6 +134,20 @@ def main(argv):
                     print("    " + line.strip())
             if not result.stdout:
                 print(result.stderr.rstrip())
+        elif kind in ("resfind", "res"):
+            hits = []
+            for jar in useful:
+                with zipfile.ZipFile(jar) as archive:
+                    hits += [(jar, n) for n in archive.namelist() if arg in n and not n.endswith((".class", "/"))]
+            if not hits:
+                print("  (nothing)")
+            for jar, name in hits[: 80 if kind == "resfind" else 3]:
+                if kind == "resfind":
+                    print(f"  {name}")
+                    continue
+                print(f"--- {name}")
+                with zipfile.ZipFile(jar) as archive:
+                    print("\n".join(archive.read(name).decode("utf-8", "replace").splitlines()[:250]))
         else:
             print("  unknown query")
     return 0

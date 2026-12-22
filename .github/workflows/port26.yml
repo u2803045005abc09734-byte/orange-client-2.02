@@ -45,8 +45,13 @@ jobs:
       - name: Prepare the 26.x project
         run: python3 -B tools/port/prepare_26.py --mc ${{ matrix.mc }}
 
+      - name: Compile
+        id: compile
+        continue-on-error: true
+        run: gradle -p port26 --no-daemon --stacktrace build
+
       - name: Show the remapped source
-        if: always()
+        if: steps.compile.outcome == 'failure'
         shell: bash
         run: |
           if [ -d port26/src/main/java ]; then
@@ -56,11 +61,6 @@ jobs:
               echo "::endgroup::"
             done
           fi
-
-      - name: Compile
-        id: compile
-        continue-on-error: true
-        run: gradle -p port26 --no-daemon --stacktrace build
 
       - name: Which classes and methods of 1.21.11 are gone in ${{ matrix.mc }}
         if: always()
@@ -74,6 +74,17 @@ jobs:
               --overlay port26/overlay/java --suggest port26/build/overrides_suggestion.json
           else
             echo "no Minecraft jar at $jar"
+          fi
+
+      - name: Do the mixins still find what they hook into
+        if: always()
+        shell: bash
+        run: |
+          jar="$HOME/.gradle/caches/fabric-loom/${{ matrix.mc }}/minecraft-client.jar"
+          if [ -f "$jar" ] && [ -d port26/src/main/java ]; then
+            python3 -B tools/port/mixin_check.py --src port26/src/main/java --jar "$jar" --json port26/build/mixin_check.json
+          else
+            echo "nothing to check"
           fi
 
       - name: Look things up in the Minecraft and Fabric API jars

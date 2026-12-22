@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Tests for the intermediary -> Mojang source port tools (no network: the mapping files are small fakes)."""
+import contextlib
+import io
 import json
 import shutil
 import subprocess
@@ -12,6 +14,7 @@ from pathlib import Path
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import api_drift
+import mixin_check
 import mojang_map
 import prepare_26
 import remap_source
@@ -332,6 +335,187 @@ class ApiDriftTest(unittest.TestCase):
         text = "\n".join(lines)
         self.assertNotIn("method_51433", text)
         self.assertNotIn("method_25394", text)
+
+
+FAKE_CAMERA = {
+    "net/minecraft/world/entity/Entity.java": """package net.minecraft.world.entity;
+        public class Entity {
+            public float getViewYRot(float f) { return f; }
+            public float getViewXRot(float f) { return f; }
+        }""",
+    "net/minecraft/client/Camera.java": """package net.minecraft.client;
+        import net.minecraft.world.entity.Entity;
+        public class Camera {
+            private Entity entity;
+            private boolean detached;
+            public static final class Probe {}
+            private void alignWithEntity(float pt) {
+                if (entity != null) setRotation(entity.getViewYRot(pt), entity.getViewXRot(pt));
+                int n = (int) pt;
+                switch (n) { case 1: n = 2; break; case 2: n = 3; break; case 3: n = 4; break; default: n = 0; }
+                switch (n) { case 1: n = 2; break; case 100: n = 3; break; case 1000: n = 4; break; default: n = 0; }
+                setRotation(1f, 2f);
+                detached = "lightmap".isEmpty() && n > 0;
+                new StringBuilder("x");
+            }
+            protected void setRotation(float a, float b) {}
+            private float calculateFov(float f) { return f; }
+        }""",
+}
+
+GOOD_MIXIN = """package de.orange.client.mixin;
+import net.minecraft.client.Camera;
+import net.minecraft.world.entity.Entity;
+/* a comment with @Inject(method = "gone", at = @At("HEAD")) must not count */
+@Mixin(Camera.class)
+public abstract class GoodMixin {
+    @Shadow private boolean detached;
+    @Shadow(remap = false) @Final private Entity entity;
+    @Accessor("detached") abstract boolean orange$detached();
+    @Invoker("setRotation") abstract void orange$rotate(float a, float b);
+    @Invoker abstract void callSetRotation(float a, float b);
+
+    @Redirect(method = "alignWithEntity",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/Entity;getViewYRot(F)F"))
+    private float a(Entity e, float pt) { return 0; }
+
+    @ModifyArgs(method = {"alignWithEntity(F)V"}, at = @At(value = "INVOKE",
+        target = "Lnet/minecraft/client/Camera;setRotation(FF)V", ordinal = 1))
+    private void b(Object args) {}
+
+    @Inject(method = "Lnet/minecraft/client/Camera;calculateFov(F)F", at = @At("RETURN"), cancellable = true)
+    private void c(float f, Object cir) {}
+
+    @Inject(method = "alignWithEntity", at = @At(value = "FIELD", target = "Lnet/minecraft/client/Camera;detached:Z"))
+    private void d(Object ci) {}
+
+    @Inject(method = "alignWithEntity", at = @At(value = "NEW", target = "java/lang/StringBuilder"))
+    private void e(Object ci) {}
+
+    @Inject(method = "alignWithEntity", at = @At(value = "INVOKE_STRING", target = "lightmap"))
+    private void f(Object ci) {}
+}
+"""
+
+BAD_MIXIN = """package de.orange.client.mixin;
+import net.minecraft.client.Camera;
+@Mixin(value = {Camera.class})
+public abstract class BadMixin {
+    @Shadow private int gone;
+
+    @Inject(method = "getFov", at = @At("RETURN"))
+    private void a(Object ci) {}
+
+    @Redirect(method = "alignWithEntity",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/world/entity/Entity;getViewZRot(F)F"))
+    private float b(Object e, float pt) { return 0; }
+
+    @ModifyArgs(method = "alignWithEntity",
+        at = @At(value = "INVOKE", target = "Lnet/minecraft/client/Camera;setRotation(FF)V", ordinal = 2))
+    private void c(Object args) {}
+
+    @Inject(method = "alignWithEntity", at = @At(value = "CONSTANT", args = "intValue=3"))
+    private void d(Object ci) {}
+}
+"""
+
+MISSING_CLASS_MIXIN = """package de.orange.client.mixin;
+import net.minecraft.client.renderer.LightTexture;
+@Mixin(LightTexture.class)
+public abstract class LightMixin {
+    @Inject(method = "updateLightTexture", at = @At("HEAD"))
+    private void a(Object ci) {}
+}
+"""
+
+PSEUDO_MIXIN = """package de.orange.client.mixin;
+@Pseudo
+@Mixin(targets = "org.example.other.Profile", remap = false)
+public abstract class PseudoMixin {
+    @Shadow(remap = false) private Object blending;
+    @Inject(method = "<init>(Ljava/lang/String;)V", at = @At("RETURN"), require = 0)
+    private void a(Object ci) {}
+}
+"""
+
+
+@unittest.skipUnless(shutil.which("javac"), "needs a JDK to build a fake Minecraft jar")
+class MixinCheckTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        root = Path(cls.tmp.name)
+        sources = []
+        for name, text in FAKE_CAMERA.items():
+            path = root / "src" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+            sources.append(str(path))
+        subprocess.run(["javac", "-d", str(root / "classes")] + sources, check=True, capture_output=True)
+        cls.jar_path = root / "mc.jar"
+        with zipfile.ZipFile(cls.jar_path, "w") as archive:
+            for path in sorted((root / "classes").rglob("*.class")):
+                archive.write(path, path.relative_to(root / "classes").as_posix())
+        cls.mods = root / "mod"
+        cls.mods.mkdir()
+        for name, text in (("GoodMixin", GOOD_MIXIN), ("BadMixin", BAD_MIXIN), ("LightMixin", MISSING_CLASS_MIXIN),
+                           ("PseudoMixin", PSEUDO_MIXIN)):
+            (cls.mods / f"{name}.java").write_text(text, encoding="utf-8")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def report(self):
+        classes = mixin_check.Classes([self.jar_path])
+        return {r["class"]: r for r in mixin_check.check_tree(self.mods, classes)}
+
+    def test_class_reader_finds_the_instructions_of_a_method(self):
+        classes = mixin_check.Classes([self.jar_path])
+        info = classes.get("net/minecraft/client/Camera")
+        method = [m for m in info["methods"] if m["name"] == "alignWithEntity"][0]
+        rotations = [i for i in method["invokes"] if i[1] == "setRotation"]
+        # both calls are found, the one behind the two switch statements too
+        self.assertEqual(len(rotations), 2)
+        self.assertEqual(method["strings"], ["lightmap", "x"])
+        self.assertIn("java/lang/StringBuilder", method["news"])
+        self.assertEqual(classes.resolve("net.minecraft.client.Camera.Probe"), "net/minecraft/client/Camera$Probe")
+
+    def test_injections_that_exist_are_ok(self):
+        good = self.report()["GoodMixin"]
+        self.assertEqual(good["missing"], [])
+        self.assertTrue(good["ok"])
+        self.assertEqual(good["targets"], ["net.minecraft.client.Camera"])
+        statuses = [s for s, _ in good["lines"]]
+        self.assertEqual(statuses, ["ok"] * 11)
+
+    def test_injections_that_are_gone_are_missing(self):
+        bad = self.report()["BadMixin"]
+        text = "\n".join(bad["missing"])
+        self.assertFalse(bad["ok"])
+        self.assertEqual(len(bad["missing"]), 4)
+        self.assertIn("@Shadow gone", text)
+        self.assertIn("getFov: the class has no such method", text)
+        self.assertIn("getViewZRot(F)F: no such instruction", text)
+        self.assertIn("ordinal 2 but 2 site(s)", text)
+        self.assertEqual([s for s, _ in bad["lines"]].count("unchecked"), 1)
+
+    def test_a_target_class_that_is_gone_is_missing_but_another_mods_class_is_skipped(self):
+        report = self.report()
+        self.assertFalse(report["LightMixin"]["ok"])
+        self.assertIn("net.minecraft.client.renderer.LightTexture", report["LightMixin"]["missing"][0])
+        self.assertTrue(report["PseudoMixin"]["ok"])
+        self.assertTrue(report["PseudoMixin"]["skipped"])
+
+    def test_report_file_and_strict_exit_code(self):
+        out = Path(self.tmp.name) / "report.json"
+        args = ["--src", str(self.mods), "--jar", str(self.jar_path), "--json", str(out)]
+        with contextlib.redirect_stdout(io.StringIO()) as printed:
+            self.assertEqual(mixin_check.main(args), 0)
+            self.assertEqual(mixin_check.main(args + ["--strict"]), 1)
+        self.assertIn("mixins that will not work: BadMixin, LightMixin", printed.getvalue())
+        broken = [m["class"] for m in json.loads(out.read_text(encoding="utf-8"))["mixins"] if not m["ok"]]
+        self.assertEqual(broken, ["BadMixin", "LightMixin"])
 
 
 if __name__ == "__main__":
